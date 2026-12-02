@@ -15,7 +15,7 @@ type ByMostFilePathSeparators []string
 func (a ByMostFilePathSeparators) Len() int      { return len(a) }
 func (a ByMostFilePathSeparators) Swap(i, j int) { a[i], a[j] = a[j], a[i] }
 func (a ByMostFilePathSeparators) Less(i, j int) bool {
-	return !LessFilePathSeparators(a[i], a[j])
+	return LessFilePathSeparators(a[j], a[i])
 }
 
 // ByLeastFilePathSeparators sorts the string by the number of file path separators

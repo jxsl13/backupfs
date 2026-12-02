@@ -12,6 +12,8 @@ import (
 )
 
 func TestByMostFilePathSeparators(t *testing.T) {
+	assert.True(t, sort.IsSorted(ByMostFilePathSeparators{filepath.Join("a", "b"), "z", "z"}))
+
 	/*
 		Edge case where the root path is compared to a file in the root path.
 		[0] = "/test/0/2"
