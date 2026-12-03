@@ -13,7 +13,7 @@ import (
 func TestPrefixFSUnixOpenPathMatchesOS(t *testing.T) {
 	for _, path := range []string{"file/", "alias/../file", "missing/../file", `C:\literal`} {
 		t.Run(path, func(t *testing.T) {
-			run := func(prefix bool) (string, string, bool) {
+			run := func(prefix, allowExternal bool) (string, string, bool) {
 				dir := t.TempDir()
 				require.NoError(t, os.MkdirAll(filepath.Join(dir, "nested", "dir"), 0755))
 				require.NoError(t, os.Symlink("nested/dir", filepath.Join(dir, "alias")))
@@ -24,7 +24,7 @@ func TestPrefixFSUnixOpenPathMatchesOS(t *testing.T) {
 				name := dir + "/" + path
 				if prefix {
 					var err error
-					fsys, err = NewPrefixFS(fsys, dir)
+					fsys, err = NewPrefixFS(fsys, dir, PrefixFSWithEnableSymlinkEscape(allowExternal))
 					require.NoError(t, err)
 					name = path
 				}
@@ -39,11 +39,13 @@ func TestPrefixFSUnixOpenPathMatchesOS(t *testing.T) {
 				}
 				return read("file"), read("nested/file"), err == nil
 			}
-			wantFile, wantNested, wantOK := run(false)
-			gotFile, gotNested, gotOK := run(true)
-			require.Equal(t, wantOK, gotOK)
-			require.Equal(t, wantFile, gotFile)
-			require.Equal(t, wantNested, gotNested)
+			wantFile, wantNested, wantOK := run(false, false)
+			for _, allowExternal := range []bool{false, true} {
+				gotFile, gotNested, gotOK := run(true, allowExternal)
+				require.Equal(t, wantOK, gotOK)
+				require.Equal(t, wantFile, gotFile)
+				require.Equal(t, wantNested, gotNested)
+			}
 		})
 	}
 }

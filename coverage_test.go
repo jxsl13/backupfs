@@ -440,14 +440,6 @@ func TestHiddenFS_MetadataOps(t *testing.T) {
 func TestPrefixFS_RootProtection(t *testing.T) {
 	t.Parallel()
 
-	// On windows "/" does not resolve to the prefix root (the volume mapping
-	// turns it into <prefix>\<volume>), so the root-protection guard does not
-	// apply and "/" simply addresses a non-existent in-prefix path. This test
-	// asserts the unix semantics where "/" IS the prefix root.
-	if runtime.GOOS == "windows" {
-		t.Skip("\"/\" does not address the prefix root on windows")
-	}
-
 	osFS := NewOSFS()
 	tmp, err := TempDir(osFS, t.TempDir())
 	require.NoError(t, err)
