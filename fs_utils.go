@@ -389,6 +389,10 @@ func newOperationLookup(base FS) FS {
 	return &operationLookup{FS: base, paths: make(map[string]pathObservation)}
 }
 
+func (l *operationLookup) Abs(name string) (string, error) {
+	return fsAbs(l.FS, name)
+}
+
 func (l *operationLookup) Remove(name string) error {
 	// RemoveAll continues walking after each removal, which also changes the parent.
 	clear(l.paths)
@@ -446,7 +450,7 @@ func resolvePathWithInfo(fsys FS, filePath string, mode pathResolution) (string,
 	if filePath == "" {
 		return "", nil, errors.New("empty file path")
 	}
-	resolved, err := absoluteLookupPath(filepath.FromSlash(filePath))
+	resolved, err := absoluteLookupPath(fsys, filepath.FromSlash(filePath))
 	if err != nil {
 		return "", nil, err
 	}
@@ -497,7 +501,7 @@ func resolvePathWithInfo(fsys FS, filePath string, mode pathResolution) (string,
 			if !isAbs(target) {
 				target = filepath.Dir(path) + separator + target
 			}
-			next, err = absoluteLookupPath(target + remaining)
+			next, err = absoluteLookupPath(fsys, target + remaining)
 			return false, err
 		})
 		if err != nil {
@@ -535,14 +539,22 @@ func hasParentComponent(name string) bool {
 	return false
 }
 
-func absoluteLookupPath(name string) (string, error) {
+// Filesystems with a virtual working directory supply their own absolute names.
+func fsAbs(fsys FS, name string) (string, error) {
+	if scoped, ok := fsys.(interface{ Abs(string) (string, error) }); ok {
+		return scoped.Abs(name)
+	}
+	return filepath.Abs(filepath.FromSlash(name))
+}
+
+func absoluteLookupPath(fsys FS, name string) (string, error) {
 	if !hasParentComponent(name) {
-		return filepath.Abs(name)
+		return fsAbs(fsys, name)
 	}
 	if filepath.IsAbs(name) {
 		return name, nil
 	}
-	wd, err := os.Getwd()
+	wd, err := fsAbs(fsys, ".")
 	if err != nil {
 		return "", err
 	}

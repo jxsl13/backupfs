@@ -53,7 +53,7 @@ func NewHiddenFS(base FS, hiddenPaths ...string) (_ *HiddenFS, err error) {
 	// we want absolute paths in here
 	normalizedHiddenPaths := make([]string, 0, len(hiddenPaths))
 	for _, p := range hiddenPaths {
-		normalizedPath, err := filepath.Abs(filepath.FromSlash(p))
+		normalizedPath, err := fsAbs(base, p)
 		if err != nil {
 			return nil, fmt.Errorf("failed to normalize hidden path %q: %w", p, err)
 		}
@@ -84,12 +84,25 @@ type HiddenFS struct {
 	hiddenPaths []string
 }
 
-func (fs *HiddenFS) isHidden(name string) (bool, error) {
-	return isHidden(name, fs.hiddenPaths)
+// Abs returns an absolute name in the underlying filesystem.
+func (s *HiddenFS) Abs(name string) (string, error) {
+	return fsAbs(s.base, name)
 }
 
-func (fs *HiddenFS) isParentOfHidden(name string) (bool, error) {
-	return isParentOfHiddenDir(name, fs.hiddenPaths)
+func (s *HiddenFS) isHidden(name string) (bool, error) {
+	absolute, err := s.Abs(name)
+	if err != nil {
+		return false, err
+	}
+	return isHidden(absolute, s.hiddenPaths)
+}
+
+func (s *HiddenFS) isParentOfHidden(name string) (bool, error) {
+	absolute, err := s.Abs(name)
+	if err != nil {
+		return false, err
+	}
+	return isParentOfHiddenDir(absolute, s.hiddenPaths)
 }
 
 // Create creates a file in the filesystem, returning the file and an
@@ -142,7 +155,11 @@ func (s *HiddenFS) Open(name string) (File, error) {
 
 // OpenFile opens a file using the given flags and the given mode.
 func (s *HiddenFS) OpenFile(name string, flag int, perm fs.FileMode) (File, error) {
-	hidden, err := s.isHidden(name)
+	absolute, err := s.Abs(name)
+	if err != nil {
+		return nil, &os.PathError{Op: "open", Path: name, Err: err}
+	}
+	hidden, err := isHidden(absolute, s.hiddenPaths)
 	if err != nil {
 		return nil, &os.PathError{Op: "open", Path: name, Err: wrapErrHiddenCheckFailed(err)}
 	}
@@ -159,7 +176,7 @@ func (s *HiddenFS) OpenFile(name string, flag int, perm fs.FileMode) (File, erro
 		return nil, err
 	}
 
-	return newHiddenFile(f, name, s.hiddenPaths), nil
+	return newHiddenFile(f, absolute, s.hiddenPaths), nil
 }
 
 // Remove removes a file identified by name, returning an error, if any

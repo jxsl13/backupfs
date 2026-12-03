@@ -104,6 +104,11 @@ type BackupFS struct {
 	mu sync.Mutex
 }
 
+// Abs returns an absolute name in the base filesystem.
+func (fsys *BackupFS) Abs(name string) (string, error) {
+	return fsAbs(fsys.base, name)
+}
+
 // BaseFS returns the fs layer that is being written to
 func (fsys *BackupFS) BaseFS() FS {
 	return fsys.base

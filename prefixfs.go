@@ -114,6 +114,11 @@ func virtualAbs(name string) (string, error) {
 	return filepath.Abs(filepath.Join(volume+separator, name[len(volume):]))
 }
 
+// Abs returns an absolute name in the virtual filesystem.
+func (s *PrefixFS) Abs(name string) (string, error) {
+	return virtualAbs(name)
+}
+
 func (s *PrefixFS) prefixPath(name string) (absolute, prefixed string, err error) {
 	absolute, err = virtualAbs(name)
 	if err != nil {
