@@ -26,6 +26,15 @@ func TestPrefixFSConsecutiveParents(t *testing.T) {
 	require.Equal(t, 2, base.takeCounts()["Readlink"])
 }
 
+func TestPrefixFSMkdirAllCreatesDirectoryBeforeDotDot(t *testing.T) {
+	root := t.TempDir()
+	fsys, err := NewPrefixFS(NewOSFS(), root)
+	require.NoError(t, err)
+	require.NoError(t, fsys.Mkdir("existing", 0755))
+	require.NoError(t, fsys.MkdirAll("missing/../existing", 0755))
+	require.DirExists(t, filepath.Join(root, "missing"))
+}
+
 func TestPrefixFSUnixOpenPathMatchesOS(t *testing.T) {
 	for _, path := range []string{"file/", "alias/../file", "missing/../file", `C:\literal`} {
 		t.Run(path, func(t *testing.T) {
