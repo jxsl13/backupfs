@@ -469,6 +469,17 @@ func resolvePathWithInfo(fsys FS, filePath string, mode pathResolution) (string,
 			if info.Mode()&fs.ModeSymlink == 0 || (mode != followFinalSymlink && path == resolved) {
 				return true, nil
 			}
+			// Resolving each link separately would bypass the kernel's limit on
+			// the entire pathname. Check once if this is a chain.
+			if links == 1 {
+				stat := fsys.Stat
+				if mode != followFinalSymlink {
+					stat = fsys.Lstat
+				}
+				if _, err := stat(filePath); err != nil && !isNotFoundError(err) {
+					return false, err
+				}
+			}
 			// MkdirAll can create missing directories below an existing link target,
 			// but it cannot create the missing target of a dangling parent link.
 			if mode == createDirectories {

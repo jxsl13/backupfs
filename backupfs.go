@@ -336,14 +336,9 @@ func (fsys *BackupFS) OpenFile(name string, flag int, perm fs.FileMode) (_ File,
 		}
 	}()
 
-	// read only operations do not require backups nor path resolution
-	if flag == os.O_RDONLY {
-		// in read only mode the perm is not used.
-		f, err := fsys.base.OpenFile(name, os.O_RDONLY, 0)
-		if err != nil {
-			return nil, err
-		}
-		return f, nil
+	const writeFlags = os.O_WRONLY | os.O_RDWR | os.O_APPEND | os.O_CREATE | os.O_TRUNC
+	if flag&writeFlags == 0 {
+		return fsys.base.OpenFile(name, flag, perm)
 	}
 
 	fsys.mu.Lock()

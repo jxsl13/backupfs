@@ -45,7 +45,7 @@ Go lib. Stacked filesystem layers give backup-on-write + rollback. App modify fi
 - V11 ? Symlink escape: default EnableSymlinkEscape=false → abs symlink targets rewritten to stay inside prefix; relative links resolved + kept relative; escape attempt errors. (prefixfs.go:338) `?` confirm exact policy.
 - V12 ? Readlink never returns root-relative (`\C\..`) paths — abs or relative only; volume reconstructed on windows. (prefixfs.go:391,432)
 - V13 BackupFS JSON: Map round-trips via Marshal/UnmarshalJSON; baseInfos serializable incl uid/gid sys (unix). (backupfs_json*.go) `?` confirm windows nil-sys round-trip.
-- V14 BackupFS errors: PathError.Op equals the actual operation name (Chtimes reports "chtimes", not "chown"). (backupfs.go Chtimes) ← B2
+- V14 Standard filesystem operations on an OS-backed BackupFS follow the host Go `os` semantics for paths, file handles and native errors. Snapshot failures can also prevent a write. Covered by the differential tests in os_parity_test.go.
 - V15 BackupFS Lchown operates on the symlink itself: final path component NOT resolved through the link, and backup is taken of that same link (realParentPath, not realPath). (backupfs.go Lchown) ← B1
 - V16 hiddenFile Readdir/Readdirnames exclude hidden entries for ANY count value (positive and non-positive); hiding uses the full joined path, never the bare basename. (hiddenfs_file.go) ← B3
 - V17 Hidden-path protection is case-insensitive on case-insensitive filesystems (Windows, macOS): a differently-cased path cannot bypass hiding to read/modify/remove the backup location. Folding only widens hiding (safe direction). (hiddenfs.go foldPath) ← B4. Confirmed by FuzzHiddenFS_Create seed `/vAr/`.
