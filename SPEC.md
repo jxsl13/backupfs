@@ -36,9 +36,9 @@ Go lib. Stacked filesystem layers give backup-on-write + rollback. App modify fi
 - V2 PrefixFS: cannot Remove/RemoveAll/Rename the prefix root itself → `EPERM`. (prefixfs.go:201,222,242)
 - V3 BackupFS: file backed up at most once. First modify backs up original state; later modifies skip (alreadySeen). (backupfs.go:1108 backupRequired)
 - V4 BackupFS: file absent in base at modify time recorded as `nil` info; Rollback removes it (not restore). (backupfs.go:672,1120)
-- V5 BackupFS: Rollback restores order = remove-base → restore dirs → files → symlinks; backup deletion order = symlink → file → dir (dir last so empty). (backupfs.go:711-754)
-- V6 BackupFS: Rollback resets baseInfos to empty after run. (backupfs.go:764) Repeated Rollback = no-op.
-- V7 BackupFS: Rollback failure wraps `ErrRollbackFailed` via errors.Join; continues best-effort, reports all errs. (backupfs.go:650)
+- V5 Rollback prepares original directories, removes tracked additions, restores files and symlinks, then restores directory metadata from children to parents. It cleans up backup symlinks, files and directories in that order.
+- V6 Successful rollback clears the journal. A second rollback is a no-op.
+- V7 Restoration failures wrap `ErrRollbackFailed` and retain the snapshots and journal for retry. If an original directory cannot be prepared, rollback stops before changing its children.
 - V8 HiddenFS: hidden paths invisible + unmodifiable from base; ops on hidden path error, listings exclude them. Prevents backup recursion. Confirmed by `FuzzHiddenFS_Create`, `FuzzHiddenFS_RemoveAll`.
 - V9 Cross-OS Chown/Chtimes: errors that are "not implemented on this OS" ignorable (windows `EWINDOWS`); uid/gid = -1 on windows. (fs_utils_windows.go)
 - V10 Sort: ByMost = descending path-separator count, ByLeast = ascending. Drives nesting order in rollback. (sort.go) Confirmed by FuzzSort*.
@@ -63,7 +63,7 @@ T5|x|test hiddenfs isInHiddenPath/dirContains edge cases incl rel-path fallback|
 T6|x|test backupfs_ready_only.go Stat/Readlink|I.backup
 T7|x|test fs_utils restore/copy paths via nested RemoveAll + modtime rollback|V5,V9
 T8|x|test prefixfs symlink escape policy both option values|V11,V12
-T9|~|Rollback repeated no-op done (V6); explicit ErrRollbackFailed injection still TODO|V6,V7
+T9|x|Repeated rollback is a no-op after success. A simulated backup read failure preserves the snapshot for retry.|V6,V7
 T10|x|fix bugs found → B1,B2,B3,B4,B5 fixed + recorded; V14-V18 added|§B
 T11|x|CI: golangci-lint + gofmt job (.golangci.yml)|C1
 T12|x|CI: build matrix GOOS=linux,darwin,windows × amd64,arm64|C2
