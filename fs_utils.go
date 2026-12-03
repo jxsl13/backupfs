@@ -129,32 +129,22 @@ func copyDir(fsys FS, name string, info fs.FileInfo) (err error) {
 		return fmt.Errorf("%w: %v", errCopyDirFailed, err)
 	}
 
-	currentMode := newDirInfo.Mode() & chmodBits
-
-	if !equalMode(currentMode, targetMode) {
-		err = fsys.Chmod(name, targetMode)
-		if err != nil {
-			// TODO: do we want to fail here?
-			return err
-		}
-	}
-
-	targetModTime := info.ModTime()
-	currentModTime := newDirInfo.ModTime()
-	if !currentModTime.Equal(targetModTime) {
-		err = ignoreChtimesError(fsys.Chtimes(name, targetModTime, targetModTime))
-		if err != nil {
-			return err
-		}
-	}
-
-	// https://pkg.go.dev/os#Chown
-	// Windows & Plan9 not supported
-	err = ignoreChownError(chown(info, newDirInfo, name, fsys))
-	if err != nil {
+	if err := copyModeAndOwner(fsys, name, info, newDirInfo); err != nil {
 		return err
 	}
+	if !newDirInfo.ModTime().Equal(info.ModTime()) {
+		return ignoreChtimesError(fsys.Chtimes(name, info.ModTime(), info.ModTime()))
+	}
+	return nil
+}
 
+func copyModeAndOwner(fsys FS, name string, original, current fs.FileInfo) error {
+	if err := ignoreChownError(chown(original, current, name, fsys)); err != nil {
+		return err
+	}
+	if !equalMode(current.Mode(), original.Mode()) {
+		return fsys.Chmod(name, original.Mode()&chmodBits)
+	}
 	return nil
 }
 
@@ -275,15 +265,19 @@ func restoreFile(name string, backupFi fs.FileInfo, base, backup FS) (err error)
 		}
 	}()
 	f, err := backup.Open(name)
-	if err != nil {
-		// best effort, if backup was tempered with, we cannot restore the file.
+	if isNotFoundError(err) {
 		return nil
+	}
+	if err != nil {
+		return err
 	}
 	defer func() { _ = f.Close() }()
 
 	fi, err := f.Stat()
-	if err != nil || !fi.Mode().IsRegular() {
-		// A missing or invalid backup cannot be restored.
+	if err != nil {
+		return err
+	}
+	if !fi.Mode().IsRegular() {
 		return nil
 	}
 	if backupFi == nil {
@@ -298,6 +292,11 @@ func restoreFile(name string, backupFi fs.FileInfo, base, backup FS) (err error)
 		if err := base.Remove(name); err != nil {
 			return err
 		}
+	} else if exists && current.Mode().Perm()&0200 == 0 {
+		// copyFile restores the original mode after writing the contents.
+		if err := base.Chmod(name, current.Mode()&chmodBits|0200); err != nil {
+			return err
+		}
 	}
 	return copyFile(base, name, backupFi, f)
 }
@@ -309,25 +308,17 @@ func restoreSymlink(name string, backupFi fs.FileInfo, base, backup FS) (err err
 		}
 	}()
 
-	_, exists, err := lexists(backup, name)
+	info, exists, err := lexists(backup, name)
 	if err != nil || !exists {
-		// best effort, if backup broken, we cannot restore
+		return err
+	}
+	if info.Mode()&fs.ModeSymlink == 0 {
 		return nil
 	}
-
-	_, newFileExists, err := lexists(base, name)
-	if err == nil && newFileExists {
-		// remove dir/symlink/etc and create a new symlink there
-		err = base.RemoveAll(name)
-		if err != nil {
-			// in case we fail to remove the new file,
-			// we cannot restore the symlink
-			// best effort, fail silently
-			return nil
-		}
+	// Tracked descendants have already been removed. Keep any unrelated children.
+	if err := base.Remove(name); err != nil && !isNotFoundError(err) {
+		return err
 	}
-
-	// try to restore symlink
 	return copySymlink(backup, base, name, backupFi)
 }
 
@@ -425,79 +416,66 @@ func (l *operationLookup) Readlink(name string) (string, error) {
 }
 
 func resolvePath(fsys FS, filePath string) (resolvedFilePath string, err error) {
-	resolvedFilePath, _, err = resolvePathWithInfo(fsys, filePath)
+	resolvedFilePath, _, err = resolvePathWithInfo(fsys, filePath, followFinalSymlink)
 	return resolvedFilePath, err
 }
 
 func resolvePathWithFound(fsys FS, filePath string) (resolvedFilePath string, found bool, err error) {
-	resolvedFilePath, fi, err := resolvePathWithInfo(fsys, filePath)
+	resolvedFilePath, fi, err := resolvePathWithInfo(fsys, filePath, followFinalSymlink)
 	return resolvedFilePath, fi != nil, err
 }
 
-// resolvePath resolves a path that contains symlinks.
-// The returned path is the resolved path.
-// In case that the returned path is not equal to the path that was passed to this function
-// then there was a symlink somewhere along the way to that file or directory.
-func resolvePathWithInfo(fsys FS, filePath string) (resolvedFilePath string, fi fs.FileInfo, err error) {
+const (
+	followFinalSymlink = true
+	keepFinalSymlink   = false
+)
+
+// resolvePathWithInfo restarts at each link target, which can itself contain links.
+func resolvePathWithInfo(fsys FS, filePath string, followFinal bool) (resolved string, info fs.FileInfo, err error) {
 	defer func() {
 		if err != nil {
 			err = fmt.Errorf("failed to resolve path: %s: %w", filePath, err)
 		}
 	}()
-
 	if filePath == "" {
 		return "", nil, errors.New("empty file path")
 	}
-
-	absFilePath, err := filepath.Abs(filepath.FromSlash(filePath))
+	resolved, err = filepath.Abs(filepath.FromSlash(filePath))
 	if err != nil {
-		return "", nil, fmt.Errorf("failed to make path %s absolute: %w", filePath, err)
+		return "", nil, err
 	}
 
-	accPaths := make([]string, 0, strings.Count(filePath, separator))
-	// collect all subdir segments
-	_, _ = IterateDirTree(absFilePath, func(subdirPath string) (bool, error) {
-		accPaths = append(accPaths, subdirPath)
-		return true, nil
-	})
-
-	// do not use range here
-	for i := 0; i < len(accPaths); i++ {
-		p := accPaths[i]
-
-		// iterate over all accumulated path segments /a -> /a/b  -> /a/b/c.txt etc.
-		fi, err = fsys.Lstat(p)
-		if err != nil {
+	for links := 0; links <= 255; links++ {
+		var next string
+		_, err = IterateDirTree(resolved, func(path string) (bool, error) {
+			var err error
+			info, err = fsys.Lstat(path)
 			if isNotFoundError(err) {
-
-				// return current resolved path state even if it was not found
-				// e.g. /a/symlink/test.txt with /a/symlink pointing to /a/folder, then the resolved name will be /a/folder/test.txt
-				return accPaths[len(accPaths)-1], nil, nil
+				info = nil
+				return false, nil
 			}
+			if err != nil {
+				return false, err
+			}
+			if info.Mode()&fs.ModeSymlink == 0 || (!followFinal && path == resolved) {
+				return true, nil
+			}
+			target, err := fsys.Readlink(path)
+			if err != nil {
+				return false, err
+			}
+			next = filepath.Join(toAbsSymlink(target, path), strings.TrimPrefix(resolved, path))
+			return false, nil
+		})
+		if err != nil {
 			return "", nil, err
 		}
-
-		// check if symlink
-		if fi.Mode()&os.ModeSymlink != 0 {
-			// resolve symlink
-			linkedPath, err := fsys.Readlink(p)
-			if err != nil {
-				return "", nil, err
-			}
-			linkedPath = toAbsSymlink(linkedPath, p)
-
-			// update slice in place for all following paths after the symlink
-			replacePathPrefix(accPaths[i:], p, linkedPath)
+		if next == "" {
+			return resolved, info, nil
 		}
+		resolved = next
 	}
-
-	return accPaths[len(accPaths)-1], fi, nil
-}
-
-func replacePathPrefix(paths []string, oldPrefix, newPrefix string) {
-	for idx, path := range paths {
-		paths[idx] = filepath.Join(newPrefix, strings.TrimPrefix(path, oldPrefix))
-	}
+	return "", nil, errors.New("too many symbolic links")
 }
 
 func isNotFoundError(err error) bool {
