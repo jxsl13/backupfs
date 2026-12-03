@@ -202,6 +202,21 @@ func TestStatRegularFileAccesses(t *testing.T) {
 	require.Equal(t, budget, counted.takeCounts())
 }
 
+func TestPrefixFSMkdirAllExistingDirectory(t *testing.T) {
+	calls := newCountingFS(NewOSFS())
+	fsys, err := NewPrefixFS(calls, t.TempDir())
+	require.NoError(t, err)
+	dir := filepath.Join("one", "two")
+	require.NoError(t, fsys.MkdirAll(dir, 0700))
+	calls.takeCounts()
+
+	_, err = fsys.Lstat(dir)
+	require.NoError(t, err)
+	want := calls.takeCounts()
+	require.NoError(t, fsys.MkdirAll(dir, 0755))
+	require.Equal(t, want, calls.takeCounts())
+}
+
 func TestMkdirAllExistingEntrySkipsBackup(t *testing.T) {
 	_, base, _, _ := NewTestBackupFS(t)
 	counted := newCountingFS(NewOSFS())
