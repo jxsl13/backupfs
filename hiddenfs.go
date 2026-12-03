@@ -184,7 +184,9 @@ func (s *HiddenFS) Remove(name string) error {
 // RemoveAll removes a directory path and any children it contains. It
 // does not fail if the path does not exist (return nil).
 func (s *HiddenFS) RemoveAll(name string) error {
-
+	if len(s.hiddenPaths) == 0 {
+		return s.base.RemoveAll(name)
+	}
 	hidden, err := s.isHidden(name)
 	if err != nil {
 		return &os.PathError{Op: "remove_all", Path: name, Err: wrapErrHiddenCheckFailed(err)}

@@ -155,22 +155,28 @@ func (s *PrefixFS) removablePath(name, checkedDir string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if checkedDir != "" && filepath.Dir(p.absolute) != p.absolute {
-		// Rename does not follow the final entry. Its exact native parent was
-		// already checked on the source, including any symlinks or "..".
-		dir, leaf := filepath.Split(p.physical)
-		if dir == checkedDir && leaf != "" && leaf != "." && leaf != ".." {
-			return p.physical, nil
-		}
+	root := filepath.Dir(p.absolute) == p.absolute
+	if checkedDir != "" && !root && renameParent(p.physical) == checkedDir {
+		return p.physical, nil
 	}
 	p, err = s.resolve(p, false)
 	if err != nil {
 		return "", err
 	}
-	if p.resolved == s.prefix || filepath.Dir(p.absolute) == p.absolute {
+	if p.resolved == s.prefix || root {
 		return "", syscall.EPERM
 	}
 	return p.physical, nil
+}
+
+// Rename can reuse the parent check for two ordinary entries. Keep the exact
+// native spelling because cleaning a symlink followed by ".." changes its meaning.
+func renameParent(path string) string {
+	dir, leaf := filepath.Split(path)
+	if leaf == "" || leaf == "." || leaf == ".." {
+		return ""
+	}
+	return dir
 }
 
 func (s *PrefixFS) resolveBackingPath(pending string, followFinal bool) (string, fs.FileInfo, error) {
@@ -375,8 +381,7 @@ func (s *PrefixFS) Rename(oldname, newname string) (err error) {
 	if err != nil {
 		return err
 	}
-	dir, _ := filepath.Split(oldpath)
-	newpath, err := s.removablePath(newname, dir)
+	newpath, err := s.removablePath(newname, renameParent(oldpath))
 	if err != nil {
 		return err
 	}
