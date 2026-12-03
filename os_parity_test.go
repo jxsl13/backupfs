@@ -199,3 +199,27 @@ func TestBackupFSMatchesOSSymlinkLimit(t *testing.T) {
 		require.EqualError(t, got, want.Error())
 	}
 }
+
+func TestBackupFSRemoveAllMatchesOSDotSlash(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "dir")
+	path := dir + string(os.PathSeparator) + "." + string(os.PathSeparator)
+	file := filepath.Join(dir, "child")
+	run := func(fsys FS) (error, bool, bool) {
+		require.NoError(t, os.MkdirAll(dir, 0755))
+		require.NoError(t, os.WriteFile(file, []byte("original"), 0600))
+		err := fsys.RemoveAll(path)
+		_, dirErr := os.Stat(dir)
+		_, fileErr := os.Stat(file)
+		return err, dirErr == nil, fileErr == nil
+	}
+	want, wantDir, wantFile := run(NewOSFS())
+	bfs := New(t.TempDir())
+	got, gotDir, gotFile := run(bfs)
+	require.Equal(t, want, got)
+	require.Equal(t, wantDir, gotDir)
+	require.Equal(t, wantFile, gotFile)
+	require.NoError(t, bfs.Rollback())
+	data, err := os.ReadFile(file)
+	require.NoError(t, err)
+	require.Equal(t, "original", string(data))
+}
