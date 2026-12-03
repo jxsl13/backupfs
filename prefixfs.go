@@ -305,12 +305,15 @@ func (s *PrefixFS) Mkdir(name string, perm fs.FileMode) error {
 // MkdirAll creates a directory path and all parents that does not exist
 // yet.
 func (s *PrefixFS) MkdirAll(name string, perm fs.FileMode) error {
-	_, prefixed, err := s.checkedPath(name, true)
+	p, err := s.resolveOperand(name, true)
 	if err != nil {
 		return &fs.PathError{Op: "mkdir_all", Path: name, Err: err}
 	}
-
-	return visiblePathError(s.base.MkdirAll(prefixed, perm), prefixed, name)
+	// A cleaned path may omit a directory that MkdirAll must create before "..".
+	if p.resolved == p.physical && p.info != nil && p.info.IsDir() {
+		return nil
+	}
+	return visiblePathError(s.base.MkdirAll(p.physical, perm), p.physical, name)
 }
 
 // Open opens a file, returning it or an error, if any happens.
