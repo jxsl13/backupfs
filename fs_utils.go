@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"iter"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -454,10 +455,11 @@ func resolvePathWithInfo(fsys FS, filePath string, mode pathResolution) (string,
 	for links := 0; links <= 255; links++ {
 		var next string
 		_, err = IterateDirTree(resolved, func(path string) (bool, error) {
+			remaining := resolved[len(path):]
 			var err error
 			info, err = fsys.Lstat(path)
 			if isNotFoundError(err) {
-				if hasParentComponent(strings.TrimPrefix(resolved, path)) {
+				if hasParentComponent(remaining) {
 					return false, err
 				}
 				info = nil
@@ -495,7 +497,7 @@ func resolvePathWithInfo(fsys FS, filePath string, mode pathResolution) (string,
 			if !isAbs(target) {
 				target = filepath.Dir(path) + separator + target
 			}
-			next, err = absoluteLookupPath(target + strings.TrimPrefix(resolved, path))
+			next, err = absoluteLookupPath(target + remaining)
 			return false, err
 		})
 		if err != nil {
@@ -509,11 +511,28 @@ func resolvePathWithInfo(fsys FS, filePath string, mode pathResolution) (string,
 	return "", nil, errors.New("too many symbolic links")
 }
 
-// On Unix the kernel traverses each component before processing "..".
-// Windows resolves those components lexically for ordinary Win32 paths.
+// On Unix, each ".." is reached through the preceding directory. Windows
+// resolves these components lexically for ordinary Win32 paths.
+func directoriesBeforeDotDot(name string) iter.Seq[string] {
+	return func(yield func(string) bool) {
+		if runtime.GOOS == "windows" || !strings.Contains(name, "..") {
+			return
+		}
+		start := 0
+		for component := range strings.SplitSeq(name, "/") {
+			if component == ".." && !yield(name[:max(0, start-1)]) {
+				return
+			}
+			start += len(component) + 1
+		}
+	}
+}
+
 func hasParentComponent(name string) bool {
-	return runtime.GOOS != "windows" && strings.Contains(name, "..") &&
-		(name == ".." || strings.HasPrefix(name, "../") || strings.HasSuffix(name, "/..") || strings.Contains(name, "/../"))
+	for range directoriesBeforeDotDot(name) {
+		return true
+	}
+	return false
 }
 
 func absoluteLookupPath(name string) (string, error) {

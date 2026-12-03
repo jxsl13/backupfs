@@ -280,23 +280,15 @@ func (fsys *BackupFS) MkdirAll(name string, perm fs.FileMode) (err error) {
 	defer fsys.mu.Unlock()
 	lookup := newOperationLookup(fsys.base)
 
-	if hasParentComponent(name) {
-		// os.MkdirAll creates missing prefixes even when a later ".." leaves them.
-		raw, err := absoluteLookupPath(name)
-		if err != nil {
-			return err
+	// os.MkdirAll creates missing prefixes even when a later ".." leaves them.
+	for parent := range directoriesBeforeDotDot(name) {
+		if parent == "" {
+			continue
 		}
-		_, err = IterateDirTree(raw, func(path string) (bool, error) {
-			parent, ok := strings.CutSuffix(path, "/..")
-			if !ok || parent == "" {
-				return true, nil
-			}
-			if info, err := lookup.Stat(parent); err == nil && info.IsDir() {
-				return true, nil
-			}
-			return true, fsys.mkdirAll(lookup, parent, perm)
-		})
-		if err != nil {
+		if info, err := lookup.Stat(parent); err == nil && info.IsDir() {
+			continue
+		}
+		if err := fsys.mkdirAll(lookup, parent, perm); err != nil {
 			return err
 		}
 	}
@@ -315,7 +307,7 @@ func (fsys *BackupFS) mkdirAll(lookup FS, name string, perm fs.FileMode) (err er
 	}
 
 	err = lookup.MkdirAll(operationPath(resolvedName, name), perm)
-	if pe, ok := err.(*os.PathError); ok && pe.Path != resolvedName {
+	if pe, ok := err.(*os.PathError); ok {
 		// os.MkdirAll reports the parent at which creation first failed.
 		if rest, ok := strings.CutPrefix(resolvedName, pe.Path+separator); ok {
 			for range strings.Count(rest, separator) + 1 {
@@ -323,10 +315,7 @@ func (fsys *BackupFS) mkdirAll(lookup FS, name string, perm fs.FileMode) (err er
 			}
 		}
 	}
-	if err != nil {
-		return err
-	}
-	return nil
+	return err
 }
 
 // OpenFile opens a file using the given flags and the given mode.
@@ -965,7 +954,7 @@ func realParentPath(fsys FS, name string) (resolvedName string, err error) {
 	if name == "" {
 		return "", errors.New("empty file path")
 	}
-	cpath := strings.TrimRightFunc(filepath.FromSlash(name), func(r rune) bool { return r == filepath.Separator })
+	cpath := strings.TrimRight(filepath.FromSlash(name), separator)
 	if cpath == "" || cpath == filepath.VolumeName(cpath) {
 		return filepath.Abs(name)
 	}
