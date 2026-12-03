@@ -25,9 +25,10 @@ func TestCreateThroughSymlinkChainRollsBackTarget(t *testing.T) {
 
 func TestCreateAtDanglingSymlink(t *testing.T) {
 	for name, create := range map[string]func(FS) error{
-		"Mkdir":    func(fsys FS) error { return fsys.Mkdir("/link", 0755) },
-		"MkdirAll": func(fsys FS) error { return fsys.MkdirAll("/link", 0755) },
-		"Symlink":  func(fsys FS) error { return fsys.Symlink("another", "/link") },
+		"Mkdir":          func(fsys FS) error { return fsys.Mkdir("/link", 0755) },
+		"MkdirAll":       func(fsys FS) error { return fsys.MkdirAll("/link", 0755) },
+		"MkdirAll child": func(fsys FS) error { return fsys.MkdirAll("/link/sub", 0755) },
+		"Symlink":        func(fsys FS) error { return fsys.Symlink("another", "/link") },
 		"OpenFile": func(fsys FS) error {
 			f, err := fsys.OpenFile("/link", os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
 			if err == nil {
