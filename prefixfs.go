@@ -49,10 +49,11 @@ func NewPrefixFS(fsys FS, prefixPath string, opts ...PrefixFSOption) (_ *PrefixF
 	// unwrap other PrefixFS - required in order to properly support Windows
 	// nested drive letters
 	if pfs, ok := fsys.(*PrefixFS); ok {
-		_, _, prefixPath, err = pfs.resolveOperand(prefixPath, true)
+		operand, err := pfs.resolveOperand(prefixPath, true)
 		if err != nil {
 			return nil, err
 		}
+		prefixPath = operand.resolved
 		fsys = pfs.base
 		if pfs.opts.EnableSymlinkEscape && hasParentComponent(prefixPath) {
 			prefixPath, err = resolvePath(fsys, prefixPath)
@@ -108,44 +109,50 @@ func (s *PrefixFS) prefixPath(name string) (absolute, prefixed string, err error
 // checkedPath verifies the links that the base operation will follow. Operations
 // on a directory entry (including Remove and Readlink) keep the last link itself.
 func (s *PrefixFS) checkedPath(name string, followFinal bool) (absolute, physical string, err error) {
-	absolute, physical, _, err = s.resolveOperand(name, followFinal)
-	return absolute, physical, err
+	p, err := s.resolveOperand(name, followFinal)
+	return p.absolute, p.physical, err
 }
 
-// Keep the native operand for system calls and the resolved directory for
-// mounting a nested filesystem or protecting the virtual root.
-func (s *PrefixFS) resolveOperand(name string, followFinal bool) (absolute, physical, resolved string, err error) {
-	absolute, physical, err = s.prefixPath(name)
+type prefixOperand struct {
+	absolute string // virtual name
+	physical string // native operand, including any trailing separator
+	resolved string // backing path after following links
+	info     fs.FileInfo
+}
+
+func (s *PrefixFS) resolveOperand(name string, followFinal bool) (p prefixOperand, err error) {
+	p.absolute, p.physical, err = s.prefixPath(name)
 	if err != nil {
-		return "", "", "", err
+		return p, err
 	}
-	physical, err = s.nativeOperand(name, physical)
+	p.physical, err = s.nativeOperand(name, p.physical)
 	if err != nil {
-		return "", "", "", err
+		return p, err
 	}
 	if s.opts.EnableSymlinkEscape {
-		return absolute, physical, physical, nil
+		p.resolved = p.physical
+		return p, nil
 	}
-	pending, err := s.linkBelowRoot(physical)
+	pending, err := s.linkBelowRoot(p.physical)
 	if err != nil {
-		return "", "", "", err
+		return p, err
 	}
-	resolved, err = s.resolveBackingPath(pending, followFinal)
-	return absolute, physical, resolved, err
+	p.resolved, p.info, err = s.resolveBackingPath(pending, followFinal)
+	return p, err
 }
 
 func (s *PrefixFS) removablePath(name string) (string, error) {
-	absolute, physical, resolved, err := s.resolveOperand(name, false)
+	p, err := s.resolveOperand(name, false)
 	if err != nil {
 		return "", err
 	}
-	if resolved == s.prefix || filepath.Dir(absolute) == absolute {
+	if p.resolved == s.prefix || filepath.Dir(p.absolute) == p.absolute {
 		return "", syscall.EPERM
 	}
-	return physical, nil
+	return p.physical, nil
 }
 
-func (s *PrefixFS) resolveBackingPath(pending string, followFinal bool) (string, error) {
+func (s *PrefixFS) resolveBackingPath(pending string, followFinal bool) (string, fs.FileInfo, error) {
 	dir := s.prefix
 	links := 0
 	for pending != "" {
@@ -156,55 +163,59 @@ func (s *PrefixFS) resolveBackingPath(pending string, followFinal bool) (string,
 			continue
 		case "..":
 			if dir == s.prefix {
-				return "", fs.ErrNotExist
+				return "", nil, fs.ErrNotExist
 			}
 			dir = filepath.Dir(dir)
 			continue
 		}
 		if !separated && !followFinal {
-			return filepath.Join(dir, part), nil
+			return filepath.Join(dir, part), nil, nil
 		}
 		path := filepath.Join(dir, part)
 		info, err := s.base.Lstat(path)
 		if isNotFoundError(err) {
 			// MkdirAll can create missing prefixes before traversing "..".
 			if !strings.Contains(pending, "..") {
-				return filepath.Join(path, pending), nil
+				return filepath.Join(path, pending), nil, nil
 			}
 			dir = path
 			continue
 		}
 		if err != nil {
-			return "", fileErrorCause(err)
+			return "", nil, fileErrorCause(err)
 		}
-		if info.Mode()&fs.ModeSymlink == 0 {
+		mode := info.Mode()
+		if mode&fs.ModeSymlink == 0 {
+			if !separated && links == 0 && (mode.IsRegular() || mode.IsDir()) {
+				return path, info, nil
+			}
 			dir = path
 			continue
 		}
 		links++
 		if links > 255 {
-			return "", errTooManyLinks
+			return "", nil, errTooManyLinks
 		}
 		target, err := s.base.Readlink(path)
 		if err != nil {
-			return "", fileErrorCause(err)
+			return "", nil, fileErrorCause(err)
 		}
 		target = filepath.FromSlash(target)
 		if filepath.IsAbs(target) {
 			target, err = s.linkBelowRoot(target)
 			if err != nil {
-				return "", err
+				return "", nil, err
 			}
 			dir = s.prefix
 		} else if filepath.VolumeName(target) != "" || strings.HasPrefix(target, separator) {
-			return "", fs.ErrNotExist
+			return "", nil, fs.ErrNotExist
 		}
 		if pending != "" {
 			target += separator + pending
 		}
 		pending = target
 	}
-	return dir, nil
+	return dir, nil, nil
 }
 
 // Strip only a complete backing root. Keep internal ".." components so link
@@ -353,17 +364,20 @@ func (s *PrefixFS) Rename(oldname, newname string) (err error) {
 // Stat returns a FileInfo describing the named file, or an error, if any
 // happens.
 func (s *PrefixFS) Stat(name string) (fs.FileInfo, error) {
-	abs, prefixed, err := s.checkedPath(name, true)
+	p, err := s.resolveOperand(name, true)
 	if err != nil {
 		return nil, &fs.PathError{Op: "stat", Path: name, Err: err}
 	}
 
-	fi, err := s.base.Stat(prefixed)
-	if err != nil {
-		return nil, visiblePathError(err, prefixed, name)
+	// A cleaned path can omit a component the native Stat must traverse.
+	if p.info == nil || p.resolved != p.physical {
+		p.info, err = s.base.Stat(p.physical)
+		if err != nil {
+			return nil, visiblePathError(err, p.physical, name)
+		}
 	}
 
-	return newPrefixFileInfo(fi, abs), nil
+	return newPrefixFileInfo(p.info, p.absolute), nil
 }
 
 // The name of this FileSystem
@@ -443,7 +457,7 @@ func (s *PrefixFS) Symlink(oldname, newname string) (err error) {
 // Check the actual ancestors without dereferencing the target's final entry.
 func (s *PrefixFS) validateLinkTarget(rel string) error {
 	if hasParentComponent(rel) {
-		_, err := s.resolveBackingPath(rel, false)
+		_, _, err := s.resolveBackingPath(rel, false)
 		return err
 	}
 	if !filepath.IsLocal(rel) {

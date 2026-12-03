@@ -59,7 +59,7 @@ func (s *PrefixFS) clampParents(dir, rel string) (string, error) {
 	var path strings.Builder
 	for component := range strings.SplitSeq(rel, "/") {
 		if component == ".." {
-			parent, err := s.resolveBackingPath(dir+path.String(), true)
+			parent, _, err := s.resolveBackingPath(dir+path.String(), true)
 			// With external links enabled, leave traversal beyond the mount
 			// to the base filesystem. An ordinary parent at the root still clamps.
 			if err != nil && (!s.opts.EnableSymlinkEscape || !errors.Is(err, fs.ErrNotExist)) {
