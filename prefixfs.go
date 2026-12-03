@@ -480,7 +480,7 @@ func (s *PrefixFS) Readlink(name string) (_ string, err error) {
 	if err != nil {
 		return "", err
 	}
-		target := filepath.FromSlash(oldname)
+	target := filepath.FromSlash(oldname)
 	if s.opts.EnableSymlinkEscape {
 		return target, nil
 	}
