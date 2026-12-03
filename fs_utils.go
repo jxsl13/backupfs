@@ -294,7 +294,7 @@ func restoreFile(name string, backupFi fs.FileInfo, base, backup FS) (err error)
 		}
 	} else if exists && current.Mode().Perm()&0200 == 0 {
 		// copyFile restores the original mode after writing the contents.
-		if err := base.Chmod(name, current.Mode()&chmodBits|0200); err != nil {
+		if err := base.Chmod(name, current.Mode()&chmodBits|0200); err != nil && !errors.Is(err, fs.ErrPermission) {
 			return err
 		}
 	}
@@ -425,13 +425,16 @@ func resolvePathWithFound(fsys FS, filePath string) (resolvedFilePath string, fo
 	return resolvedFilePath, fi != nil, err
 }
 
+type pathResolution uint8
+
 const (
-	followFinalSymlink = true
-	keepFinalSymlink   = false
+	followFinalSymlink pathResolution = iota
+	keepFinalSymlink
+	createDirectories
 )
 
 // resolvePathWithInfo restarts at each link target, which can itself contain links.
-func resolvePathWithInfo(fsys FS, filePath string, followFinal bool) (resolved string, info fs.FileInfo, err error) {
+func resolvePathWithInfo(fsys FS, filePath string, mode pathResolution) (resolved string, info fs.FileInfo, err error) {
 	defer func() {
 		if err != nil {
 			err = fmt.Errorf("failed to resolve path: %s: %w", filePath, err)
@@ -457,8 +460,15 @@ func resolvePathWithInfo(fsys FS, filePath string, followFinal bool) (resolved s
 			if err != nil {
 				return false, err
 			}
-			if info.Mode()&fs.ModeSymlink == 0 || (!followFinal && path == resolved) {
+			if info.Mode()&fs.ModeSymlink == 0 || (mode != followFinalSymlink && path == resolved) {
 				return true, nil
+			}
+			// MkdirAll can create missing directories below an existing link target,
+			// but it cannot create the missing target of a dangling parent link.
+			if mode == createDirectories {
+				if _, err := fsys.Stat(path); err != nil {
+					return false, err
+				}
 			}
 			target, err := fsys.Readlink(path)
 			if err != nil {

@@ -280,7 +280,7 @@ func (fsys *BackupFS) MkdirAll(name string, perm fs.FileMode) (err error) {
 	fsys.mu.Lock()
 	defer fsys.mu.Unlock()
 
-	resolvedName, err := fsys.resolveAndBackup(name, keepFinalSymlink)
+	resolvedName, err := fsys.resolveAndBackup(name, createDirectories)
 	if err != nil {
 		return err
 	}
@@ -316,7 +316,11 @@ func (fsys *BackupFS) OpenFile(name string, flag int, perm fs.FileMode) (_ File,
 	// write operations require path resolution due to
 	// potentially required backups
 	const exclusiveCreate = os.O_CREATE | os.O_EXCL
-	resolvedName, err := fsys.resolveAndBackup(name, flag&exclusiveCreate != exclusiveCreate)
+	mode := followFinalSymlink
+	if flag&exclusiveCreate == exclusiveCreate {
+		mode = keepFinalSymlink
+	}
+	resolvedName, err := fsys.resolveAndBackup(name, mode)
 	if err != nil {
 		return nil, err
 	}
@@ -643,13 +647,9 @@ func (fsys *BackupFS) Lchown(name string, uid, gid int) (err error) {
 	return fsys.base.Lchown(resolvedName, uid, gid)
 }
 
-// Rollback tries to rollback the backup back to the
-// base system removing any new files for the base
-// system and restoring any old files from the backup
-// Best effort, any errors due to filesystem
-// modification on the backup site are skipped
-// This is a heavy weight operation which blocks the file system
-// until the rollback is done.
+// Rollback restores the original entries and removes tracked additions. Missing
+// backup entries are skipped. A restoration error retains the snapshots and
+// journal so the caller can retry. Rollback blocks other BackupFS mutations.
 func (fsys *BackupFS) Rollback() (multiErr error) {
 	defer func() {
 		if multiErr != nil {
@@ -759,7 +759,7 @@ func (fsys *BackupFS) Rollback() (multiErr error) {
 	}
 
 	if multiErr == nil {
-		clear(fsys.baseInfos)
+		fsys.baseInfos = make(map[string]fs.FileInfo)
 	}
 	return multiErr
 }
@@ -976,9 +976,9 @@ func (fsys *BackupFS) tryRemoveBackup(resolvedName string) (err error) {
 	return nil
 }
 
-func (fsys *BackupFS) resolveAndBackup(name string, followFinal bool) (string, error) {
+func (fsys *BackupFS) resolveAndBackup(name string, mode pathResolution) (string, error) {
 	lookup := newOperationLookup(fsys.base)
-	resolved, info, err := resolvePathWithInfo(lookup, name, followFinal)
+	resolved, info, err := resolvePathWithInfo(lookup, name, mode)
 	if err != nil {
 		return "", err
 	}
