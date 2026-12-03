@@ -5,6 +5,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 
 	"github.com/jxsl13/backupfs/internal/testutils"
@@ -171,6 +172,44 @@ func TestHiddenFSRemoveAllWithoutHiddenPaths(t *testing.T) {
 		require.NoError(t, fsys.RemoveAll(dir))
 		require.Equal(t, map[string]int{"RemoveAll": 1}, calls.takeCounts())
 	}
+}
+
+func TestHiddenFSRemoveAllReusesResolvedDirectory(t *testing.T) {
+	base := NewOSFS()
+	root := t.TempDir()
+	sub, hidden, visible := filepath.Join(root, "sub"), filepath.Join(root, "hidden"), filepath.Join(root, "visible")
+	require.NoError(t, base.Mkdir(sub, 0700))
+	createFile(t, base, hidden, "keep")
+	createFile(t, base, visible, "remove")
+	calls := newCountingFS(base)
+	fsys, err := NewHiddenFS(calls, hidden)
+	require.NoError(t, err)
+	name := sub + separator + ".."
+
+	_, _, err = resolvePathWithInfo(calls, name, followFinalSymlink)
+	require.NoError(t, err)
+	resolution := calls.takeCounts()["Lstat"]
+	require.NoError(t, fsys.RemoveAll(name))
+	require.Equal(t, resolution+2, calls.takeCounts()["Lstat"], "resolution plus the two visible children")
+	fileMustContainText(t, base, hidden, "keep")
+	mustNotExist(t, base, visible)
+}
+
+func TestCopySymlinkWithoutOwnership(t *testing.T) {
+	if runtime.GOOS != "windows" {
+		t.Skip("Windows symlink metadata has no uid or gid")
+	}
+	base := NewOSFS()
+	source, dest := filepath.Join(t.TempDir(), "link"), filepath.Join(t.TempDir(), "link")
+	require.NoError(t, base.Symlink("missing", source))
+	info, err := base.Lstat(source)
+	require.NoError(t, err)
+	calls := newCountingFS(base)
+	require.NoError(t, copySymlink(base, calls, dest, info))
+	require.Equal(t, map[string]int{"Symlink": 1}, calls.takeCounts())
+	got, err := base.Readlink(dest)
+	require.NoError(t, err)
+	require.Equal(t, "missing", got)
 }
 
 func TestMkdirAllBelowMissingParent(t *testing.T) {
