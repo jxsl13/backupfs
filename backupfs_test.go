@@ -150,7 +150,7 @@ func TestBackupFS_CreateNormalizesUncleanPath(t *testing.T) {
 	t.Parallel()
 	_, base, _, backupFS := NewTestBackupFS(t)
 	dir := testutils.AbsFilePath(t, "/test/create")
-	mkdirAll(t, base, dir, 0755)
+	mkdirAll(t, base, filepath.Join(dir, "unused"), 0755)
 	unclean := dir + separator + "unused" + separator + ".." + separator + "." + separator + "file"
 	file, err := backupFS.Create(unclean)
 	require.NoError(t, err)

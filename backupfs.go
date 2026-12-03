@@ -239,7 +239,7 @@ func (fsys *BackupFS) Create(name string) (_ File, err error) {
 	}
 
 	// create or truncate file
-	file, err := fsys.base.Create(resolvedName)
+	file, err := fsys.base.Create(operationPath(resolvedName, name))
 	if err != nil {
 		return nil, err
 	}
@@ -265,7 +265,7 @@ func (fsys *BackupFS) Mkdir(name string, perm fs.FileMode) (err error) {
 		return err
 	}
 
-	err = fsys.base.Mkdir(resolvedName, perm)
+	err = fsys.base.Mkdir(operationPath(resolvedName, name), perm)
 	if err != nil {
 		return err
 	}
@@ -289,7 +289,7 @@ func (fsys *BackupFS) MkdirAll(name string, perm fs.FileMode) (err error) {
 		return err
 	}
 
-	err = fsys.base.MkdirAll(resolvedName, perm)
+	err = fsys.base.MkdirAll(operationPath(resolvedName, name), perm)
 	if pe, ok := err.(*os.PathError); ok && pe.Path != resolvedName {
 		// os.MkdirAll reports the parent at which creation first failed.
 		if rest, ok := strings.CutPrefix(resolvedName, pe.Path+separator); ok {
@@ -337,7 +337,7 @@ func (fsys *BackupFS) OpenFile(name string, flag int, perm fs.FileMode) (_ File,
 		return nil, err
 	}
 
-	file, err := fsys.base.OpenFile(resolvedName, flag, perm)
+	file, err := fsys.base.OpenFile(operationPath(resolvedName, name), flag, perm)
 	if err != nil {
 		return nil, err
 	}
@@ -378,7 +378,7 @@ func (fsys *BackupFS) remove(lookup FS, name string, resolvedInfo ...fs.FileInfo
 		return err
 	}
 
-	err = lookup.Remove(resolvedName)
+	err = lookup.Remove(operationPath(resolvedName, name))
 	if err != nil {
 		return err
 	}
@@ -433,9 +433,16 @@ func (fsys *BackupFS) RemoveAll(name string) (err error) {
 		info fs.FileInfo
 	}
 	resolvedDirs := make([]resolvedDirectory, 0, 1)
+	var firstErr error
+	record := func(err error) {
+		if firstErr == nil {
+			firstErr = err
+		}
+	}
 	err = walk(lookup, resolvedName, fi, func(resolvedSubPath string, info fs.FileInfo, err error) error {
 		if err != nil {
-			return err
+			record(err)
+			return nil
 		}
 
 		if info.IsDir() {
@@ -446,11 +453,10 @@ func (fsys *BackupFS) RemoveAll(name string) (err error) {
 			return nil
 		}
 
-		return fsys.remove(lookup, resolvedSubPath, info)
+		record(fsys.remove(lookup, resolvedSubPath, info))
+		return nil
 	})
-	if err != nil {
-		return err
-	}
+	record(err)
 
 	// after deleting all of the files
 	//now we want to sort all of the file paths from the most
@@ -460,13 +466,10 @@ func (fsys *BackupFS) RemoveAll(name string) (err error) {
 	})
 
 	for _, emptyDir := range resolvedDirs {
-		err = fsys.remove(lookup, emptyDir.path, emptyDir.info)
-		if err != nil {
-			return err
-		}
+		record(fsys.remove(lookup, emptyDir.path, emptyDir.info))
 	}
 
-	return nil
+	return firstErr
 }
 
 // Rename renames a file.
@@ -488,8 +491,11 @@ func (fsys *BackupFS) Rename(oldname, newname string) (err error) {
 	if err != nil {
 		return err
 	}
+	rename := func() error {
+		return lookup.Rename(operationPath(resolvedOldname, oldname), operationPath(resolvedNewname, newname))
+	}
 	if resolvedOldname == resolvedNewname {
-		return fsys.base.Rename(resolvedOldname, resolvedNewname)
+		return rename()
 	}
 
 	sourceInfo, err := lookup.Lstat(resolvedOldname)
@@ -500,15 +506,15 @@ func (fsys *BackupFS) Rename(oldname, newname string) (err error) {
 		return err
 	}
 	if sourceInfo.IsDir() {
-		return fsys.renameDir(lookup, resolvedOldname, resolvedNewname, sourceInfo)
+		return fsys.renameDir(lookup, resolvedOldname, resolvedNewname, sourceInfo, rename)
 	}
 	if err := fsys.tryBackup(lookup, resolvedNewname); err != nil {
 		return err
 	}
-	return fsys.base.Rename(resolvedOldname, resolvedNewname)
+	return rename()
 }
 
-func (fsys *BackupFS) renameDir(lookup FS, oldDir, newDir string, sourceInfo fs.FileInfo) error {
+func (fsys *BackupFS) renameDir(lookup FS, oldDir, newDir string, sourceInfo fs.FileInfo, rename func() error) error {
 	targetInfo, _, err := lexists(lookup, newDir)
 	if err != nil {
 		return err
@@ -540,7 +546,7 @@ func (fsys *BackupFS) renameDir(lookup FS, oldDir, newDir string, sourceInfo fs.
 	if err != nil {
 		return err
 	}
-	if err := lookup.Rename(oldDir, newDir); err != nil {
+	if err := rename(); err != nil {
 		return err
 	}
 	for _, path := range newPaths {
@@ -564,7 +570,7 @@ func (fsys *BackupFS) Chmod(name string, mode fs.FileMode) (err error) {
 		return err
 	}
 
-	err = fsys.base.Chmod(resolvedName, mode)
+	err = fsys.base.Chmod(operationPath(resolvedName, name), mode)
 	if err != nil {
 		return err
 	}
@@ -586,7 +592,7 @@ func (fsys *BackupFS) Chown(name string, uid, gid int) (err error) {
 		return err
 	}
 
-	err = fsys.base.Chown(resolvedName, uid, gid)
+	err = fsys.base.Chown(operationPath(resolvedName, name), uid, gid)
 	if err != nil {
 		return err
 	}
@@ -607,7 +613,7 @@ func (fsys *BackupFS) Chtimes(name string, atime, mtime time.Time) (err error) {
 	if err != nil {
 		return err
 	}
-	err = fsys.base.Chtimes(resolvedName, atime, mtime)
+	err = fsys.base.Chtimes(operationPath(resolvedName, name), atime, mtime)
 	if err != nil {
 		return err
 	}
@@ -631,7 +637,7 @@ func (fsys *BackupFS) Symlink(oldname, newname string) (err error) {
 		return err
 	}
 
-	err = fsys.base.Symlink(oldname, resolvedNewname)
+	err = fsys.base.Symlink(oldname, operationPath(resolvedNewname, newname))
 	if err != nil {
 		return err
 	}
@@ -665,7 +671,7 @@ func (fsys *BackupFS) Lchown(name string, uid, gid int) (err error) {
 		return err
 	}
 
-	return fsys.base.Lchown(resolvedName, uid, gid)
+	return fsys.base.Lchown(operationPath(resolvedName, name), uid, gid)
 }
 
 // Rollback restores the original entries and removes tracked additions. Missing
@@ -882,12 +888,18 @@ func realParentPath(fsys FS, name string) (resolvedName string, err error) {
 	if name == "" {
 		return "", errors.New("empty file path")
 	}
-	cpath := filepath.Clean(name)
-	parent, err := resolvePath(fsys, filepath.Dir(cpath))
-	if err != nil {
-		return parent, err
+	cpath := strings.TrimRightFunc(filepath.FromSlash(name), func(r rune) bool { return r == filepath.Separator })
+	if cpath == "" || cpath == filepath.VolumeName(cpath) {
+		return filepath.Abs(name)
 	}
-	base := filepath.Base(cpath)
+	dir, base := filepath.Split(cpath)
+	if dir == "" {
+		dir = "."
+	}
+	parent, err := resolvePath(fsys, dir)
+	if err != nil {
+		return "", err
+	}
 	return filepath.Join(parent, base), nil
 }
 

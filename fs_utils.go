@@ -7,6 +7,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"syscall"
 )
@@ -443,15 +444,10 @@ type resolvedPathInfo struct {
 
 // resolvePathWithInfo restarts at each link target, which can itself contain links.
 func resolvePathWithInfo(fsys FS, filePath string, mode pathResolution) (result resolvedPathInfo, err error) {
-	defer func() {
-		if err != nil {
-			err = fmt.Errorf("failed to resolve path: %s: %w", filePath, err)
-		}
-	}()
 	if filePath == "" {
 		return resolvedPathInfo{}, errors.New("empty file path")
 	}
-	resolved, err := filepath.Abs(filepath.FromSlash(filePath))
+	resolved, err := absoluteLookupPath(filepath.FromSlash(filePath))
 	if err != nil {
 		return resolvedPathInfo{}, err
 	}
@@ -462,6 +458,9 @@ func resolvePathWithInfo(fsys FS, filePath string, mode pathResolution) (result 
 			var err error
 			result.info, err = fsys.Lstat(path)
 			if isNotFoundError(err) {
+				if hasParentComponent(strings.TrimPrefix(resolved, path)) {
+					return false, err
+				}
 				result.info = nil
 				return false, nil
 			}
@@ -487,19 +486,60 @@ func resolvePathWithInfo(fsys FS, filePath string, mode pathResolution) (result 
 			if err != nil {
 				return false, err
 			}
-			next = filepath.Join(toAbsSymlink(target, path), strings.TrimPrefix(resolved, path))
-			return false, nil
+			if !isAbs(target) {
+				target = filepath.Dir(path) + separator + target
+			}
+			next, err = absoluteLookupPath(target + strings.TrimPrefix(resolved, path))
+			return false, err
 		})
 		if err != nil {
 			return resolvedPathInfo{}, err
 		}
 		if next == "" {
-			result.name = resolved
+			result.name = filepath.Clean(resolved)
 			return result, nil
 		}
 		resolved = next
 	}
 	return resolvedPathInfo{}, errors.New("too many symbolic links")
+}
+
+// On Unix the kernel traverses each component before processing "..".
+// Windows resolves those components lexically for ordinary Win32 paths.
+func hasParentComponent(name string) bool {
+	return runtime.GOOS != "windows" && strings.Contains(name, "..") &&
+		(name == ".." || strings.HasPrefix(name, "../") || strings.HasSuffix(name, "/..") || strings.Contains(name, "/../"))
+}
+
+func absoluteLookupPath(name string) (string, error) {
+	if !hasParentComponent(name) {
+		return filepath.Abs(name)
+	}
+	if filepath.IsAbs(name) {
+		return name, nil
+	}
+	wd, err := os.Getwd()
+	if err != nil {
+		return "", err
+	}
+	return wd + separator + name, nil
+}
+
+// Keep trailing directory syntax for the actual operation. The journal uses
+// the canonical name so repeated changes share one snapshot.
+func operationPath(resolved, original string) string {
+	name := filepath.FromSlash(original)
+	end := len(name)
+	for end > 0 && os.IsPathSeparator(name[end-1]) {
+		end--
+	}
+	if end >= 2 && name[end-1] == '.' && os.IsPathSeparator(name[end-2]) {
+		end -= 2
+	}
+	if end == 0 || name == "." {
+		return original
+	}
+	return resolved + name[end:]
 }
 
 func isNotFoundError(err error) bool {

@@ -205,7 +205,10 @@ func TestBackupFS_ReadOnlyDelegates(t *testing.T) {
 	require.Error(t, err)
 	var pe *os.PathError
 	require.ErrorAs(t, err, &pe)
-	require.Equal(t, "stat", pe.Op)
+	_, nativeErr := base.Stat("/ro/missing.txt")
+	var nativePathErr *os.PathError
+	require.ErrorAs(t, nativeErr, &nativePathErr)
+	require.Equal(t, nativePathErr.Op, pe.Op)
 
 	pointsTo, err := backupFS.Readlink(symlinkPath)
 	require.NoError(t, err)
