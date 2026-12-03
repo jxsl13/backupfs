@@ -6,12 +6,7 @@ import (
 	"sort"
 )
 
-type walkFS interface {
-	Open(string) (File, error)
-	Lstat(string) (fs.FileInfo, error)
-}
-
-func readDirNames(fs walkFS, dirname string) ([]string, error) {
+func readDirNames(fs FS, dirname string) ([]string, error) {
 	f, err := fs.Open(dirname)
 	if err != nil {
 		return nil, err
@@ -25,7 +20,7 @@ func readDirNames(fs walkFS, dirname string) ([]string, error) {
 	return names, nil
 }
 
-func walk(fs walkFS, path string, info fs.FileInfo, walkFn filepath.WalkFunc) error {
+func walk(fs FS, path string, info fs.FileInfo, walkFn filepath.WalkFunc) error {
 	err := walkFn(path, info, nil)
 	if err != nil {
 		if info.IsDir() && err == filepath.SkipDir {

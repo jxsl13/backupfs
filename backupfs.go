@@ -335,7 +335,7 @@ func (fsys *BackupFS) Remove(name string) (err error) {
 	return fsys.remove(newOperationLookup(fsys.base), name)
 }
 
-func (fsys *BackupFS) remove(lookup *operationLookup, name string, resolvedInfo ...fs.FileInfo) (err error) {
+func (fsys *BackupFS) remove(lookup FS, name string, resolvedInfo ...fs.FileInfo) (err error) {
 	defer func() {
 		if err != nil {
 			err = &os.PathError{Op: "remove", Path: name, Err: err}
@@ -358,9 +358,7 @@ func (fsys *BackupFS) remove(lookup *operationLookup, name string, resolvedInfo 
 		return err
 	}
 
-	// RemoveAll reuses this lookup across entries. A removal changes its parent too.
-	clear(lookup.paths)
-	err = fsys.base.Remove(resolvedName)
+	err = lookup.Remove(resolvedName)
 	if err != nil {
 		return err
 	}
@@ -476,7 +474,7 @@ func (fsys *BackupFS) Rename(oldname, newname string) (err error) {
 		return err
 	}
 	if sourceInfo.IsDir() {
-		return fsys.renameDir(resolvedOldname, resolvedNewname, sourceInfo)
+		return fsys.renameDir(lookup, resolvedOldname, resolvedNewname, sourceInfo)
 	}
 	if err := fsys.tryBackup(lookup, resolvedNewname); err != nil {
 		return err
@@ -484,30 +482,30 @@ func (fsys *BackupFS) Rename(oldname, newname string) (err error) {
 	return fsys.base.Rename(resolvedOldname, resolvedNewname)
 }
 
-func (fsys *BackupFS) renameDir(oldDir, newDir string, sourceInfo fs.FileInfo) error {
-	targetInfo, _, err := lexists(fsys.base, newDir)
+func (fsys *BackupFS) renameDir(lookup FS, oldDir, newDir string, sourceInfo fs.FileInfo) error {
+	targetInfo, _, err := lexists(lookup, newDir)
 	if err != nil {
 		return err
 	}
-	if err := fsys.tryBackup(fsys.base, newDir, targetInfo); err != nil {
+	if err := fsys.tryBackup(lookup, newDir, targetInfo); err != nil {
 		return err
 	}
 
 	targetIsDir := targetInfo != nil && targetInfo.IsDir()
 	var newPaths []string
-	err = walk(fsys.base, oldDir, sourceInfo, func(path string, info fs.FileInfo, err error) error {
+	err = walk(lookup, oldDir, sourceInfo, func(path string, info fs.FileInfo, err error) error {
 		if err != nil || path == oldDir {
 			return err
 		}
 		if !fsys.alreadySeen(path) {
-			if err := fsys.tryBackup(fsys.base, path, info); err != nil {
+			if err := fsys.tryBackup(lookup, path, info); err != nil {
 				return err
 			}
 		}
 
 		target := filepath.Join(newDir, strings.TrimPrefix(path, oldDir))
 		if targetIsDir {
-			return fsys.tryBackup(fsys.base, target)
+			return fsys.tryBackup(lookup, target)
 		}
 		// Record new children only after the rename succeeds.
 		newPaths = append(newPaths, target)
@@ -516,7 +514,7 @@ func (fsys *BackupFS) renameDir(oldDir, newDir string, sourceInfo fs.FileInfo) e
 	if err != nil {
 		return err
 	}
-	if err := fsys.base.Rename(oldDir, newDir); err != nil {
+	if err := lookup.Rename(oldDir, newDir); err != nil {
 		return err
 	}
 	for _, path := range newPaths {
@@ -832,7 +830,7 @@ func (fsys *BackupFS) realPath(name string) (resolvedName string, err error) {
 // all parent directories that are symlinks are sesolved to be the actual directories
 // in order not to backup the same files twice, in case they are toched through the symlink or through the
 // original path.
-func realParentPath(fsys resolverFS, name string) (resolvedName string, err error) {
+func realParentPath(fsys FS, name string) (resolvedName string, err error) {
 	if name == "" {
 		return "", errors.New("empty file path")
 	}
@@ -960,7 +958,7 @@ func (fsys *BackupFS) resolveAndBackup(name string) (string, error) {
 	return resolved, fsys.tryBackup(lookup, resolved, info)
 }
 
-func (fsys *BackupFS) tryBackup(lookup resolverFS, resolvedName string, knownInfo ...fs.FileInfo) (err error) {
+func (fsys *BackupFS) tryBackup(lookup FS, resolvedName string, knownInfo ...fs.FileInfo) (err error) {
 	defer func() {
 		if err != nil {
 			err = &os.PathError{Op: "try_backup", Path: resolvedName, Err: err}
@@ -990,14 +988,14 @@ func (fsys *BackupFS) tryBackup(lookup resolverFS, resolvedName string, knownInf
 		err = copyDir(fsys.backup, resolvedName, info)
 	case fileMode.IsRegular():
 		var file File
-		file, err = fsys.base.Open(resolvedName)
+		file, err = lookup.Open(resolvedName)
 		if err != nil {
 			return err
 		}
 		defer func() { _ = file.Close() }()
 		err = copyFile(fsys.backup, resolvedName, info, file)
 	case fileMode&os.ModeSymlink != 0:
-		err = copySymlink(fsys.base, fsys.backup, resolvedName, info)
+		err = copySymlink(lookup, fsys.backup, resolvedName, info)
 	default:
 		return nil
 	}
@@ -1011,7 +1009,7 @@ func (fsys *BackupFS) tryBackup(lookup resolverFS, resolvedName string, knownInf
 // this method does not need to care about symlinks because it is passed a resolved path already which
 // doe snot contain any directores that are symlinks
 // resolvedDirPath MUST BE a directory
-func (fsys *BackupFS) backupDirs(lookup resolverFS, resolvedDirPath string) (err error) {
+func (fsys *BackupFS) backupDirs(lookup FS, resolvedDirPath string) (err error) {
 	parentMissing := false
 	_, err = IterateDirTree(resolvedDirPath, func(path string) (bool, error) {
 		if fsys.alreadySeen(path) {
@@ -1048,7 +1046,7 @@ func (fsys *BackupFS) backupDirs(lookup resolverFS, resolvedDirPath string) (err
 // files that do not exist in the BackupFS need to be backed up.
 // files that do exist in the BackupFS either as files or in the baseInfos map as non-existing files
 // do not  need to be backed up (again)
-func (fsys *BackupFS) backupRequired(lookup resolverFS, resolvedName string, knownInfo ...fs.FileInfo) (info fs.FileInfo, required bool, err error) {
+func (fsys *BackupFS) backupRequired(lookup FS, resolvedName string, knownInfo ...fs.FileInfo) (info fs.FileInfo, required bool, err error) {
 
 	info, found := fsys.alreadySeenWithInfo(resolvedName)
 	if found {

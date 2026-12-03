@@ -332,7 +332,7 @@ func restoreSymlink(name string, backupFi fs.FileInfo, base, backup FS) (err err
 }
 
 // Check if a symlin, file or directory exists.
-func lexists(fsys resolverFS, path string) (fs.FileInfo, bool, error) {
+func lexists(fsys FS, path string) (fs.FileInfo, bool, error) {
 	fi, err := fsys.Lstat(path)
 	if isNotFoundError(err) {
 		return nil, false, nil
@@ -380,15 +380,9 @@ func isAbs(name string) bool {
 	return filepath.IsAbs(filepath.FromSlash(name))
 }
 
-type resolverFS interface {
-	Lstat(name string) (fs.FileInfo, error)
-	Readlink(name string) (string, error)
-}
-
-// An operationLookup lives only during the preparation of a single base mutation.
-// It shares observations between path resolution and snapshotting.
+// operationLookup shares path metadata between resolution and backup within one BackupFS call.
 type operationLookup struct {
-	base  FS
+	FS
 	paths map[string]pathObservation
 }
 
@@ -398,19 +392,21 @@ type pathObservation struct {
 	link string
 }
 
-func newOperationLookup(base FS) *operationLookup {
-	return &operationLookup{base: base, paths: make(map[string]pathObservation)}
+func newOperationLookup(base FS) FS {
+	return &operationLookup{FS: base, paths: make(map[string]pathObservation)}
 }
 
-func (l *operationLookup) Open(name string) (File, error) {
-	return l.base.Open(name)
+func (l *operationLookup) Remove(name string) error {
+	// RemoveAll continues walking after each removal, which also changes the parent.
+	clear(l.paths)
+	return l.FS.Remove(name)
 }
 
 func (l *operationLookup) Lstat(name string) (fs.FileInfo, error) {
 	if p, ok := l.paths[name]; ok {
 		return p.info, p.err
 	}
-	info, err := l.base.Lstat(name)
+	info, err := l.FS.Lstat(name)
 	l.paths[name] = pathObservation{info: info, err: err}
 	return info, err
 }
@@ -420,7 +416,7 @@ func (l *operationLookup) Readlink(name string) (string, error) {
 	if p.link != "" {
 		return p.link, nil
 	}
-	link, err := l.base.Readlink(name)
+	link, err := l.FS.Readlink(name)
 	if observed && err == nil {
 		p.link = link
 		l.paths[name] = p
@@ -428,12 +424,12 @@ func (l *operationLookup) Readlink(name string) (string, error) {
 	return link, err
 }
 
-func resolvePath(fsys resolverFS, filePath string) (resolvedFilePath string, err error) {
+func resolvePath(fsys FS, filePath string) (resolvedFilePath string, err error) {
 	resolvedFilePath, _, err = resolvePathWithInfo(fsys, filePath)
 	return resolvedFilePath, err
 }
 
-func resolvePathWithFound(fsys resolverFS, filePath string) (resolvedFilePath string, found bool, err error) {
+func resolvePathWithFound(fsys FS, filePath string) (resolvedFilePath string, found bool, err error) {
 	resolvedFilePath, fi, err := resolvePathWithInfo(fsys, filePath)
 	return resolvedFilePath, fi != nil, err
 }
@@ -442,7 +438,7 @@ func resolvePathWithFound(fsys resolverFS, filePath string) (resolvedFilePath st
 // The returned path is the resolved path.
 // In case that the returned path is not equal to the path that was passed to this function
 // then there was a symlink somewhere along the way to that file or directory.
-func resolvePathWithInfo(fsys resolverFS, filePath string) (resolvedFilePath string, fi fs.FileInfo, err error) {
+func resolvePathWithInfo(fsys FS, filePath string) (resolvedFilePath string, fi fs.FileInfo, err error) {
 	defer func() {
 		if err != nil {
 			err = fmt.Errorf("failed to resolve path: %s: %w", filePath, err)
