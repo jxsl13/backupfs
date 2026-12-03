@@ -21,6 +21,7 @@ func TestBackupFSMatchesOSErrors(t *testing.T) {
 	link := filepath.Join(dir, "link")
 	require.NoError(t, os.WriteFile(file, []byte("original"), 0600))
 	require.NoError(t, os.Symlink("missing", link))
+	require.NoError(t, os.Mkdir(filepath.Join(dir, "sub"), 0755))
 	bfs := New(t.TempDir())
 
 	for name, call := range map[string]func(FS) error{
@@ -33,11 +34,18 @@ func TestBackupFSMatchesOSErrors(t *testing.T) {
 			_, err := f.OpenFile(link, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
 			return err
 		},
+		"Create below file": func(f FS) error {
+			_, err := f.Create(filepath.Join(file, "child"))
+			return err
+		},
 		"Mkdir":         func(f FS) error { return f.Mkdir(link, 0755) },
 		"MkdirAll file": func(f FS) error { return f.MkdirAll(file, 0755) },
 		"MkdirAll link": func(f FS) error { return f.MkdirAll(filepath.Join(link, "sub"), 0755) },
 		"Remove":        func(f FS) error { return f.Remove(missing) },
 		"Rename":        func(f FS) error { return f.Rename(missing, file) },
+		"Rename parent": func(f FS) error {
+			return f.Rename(filepath.Join(dir, "sub")+string(os.PathSeparator)+"..", filepath.Join(dir, "destination"))
+		},
 		"Symlink":       func(f FS) error { return f.Symlink("another", link) },
 		"Chmod":         func(f FS) error { return f.Chmod(missing, 0600) },
 		"Chown":         func(f FS) error { return f.Chown(missing, -1, -1) },
