@@ -8,7 +8,7 @@ import (
 func (fsys *BackupFS) Lstat(name string) (fi fs.FileInfo, err error) {
 	defer func() {
 		if err != nil {
-			err = &os.PathError{Op: "lstat", Path: name, Err: err}
+			err = &os.PathError{Op: "lstat", Path: name, Err: fileErrorCause(err)}
 		}
 	}()
 
@@ -20,7 +20,7 @@ func (fsys *BackupFS) Lstat(name string) (fi fs.FileInfo, err error) {
 func (fsys *BackupFS) Stat(name string) (_ fs.FileInfo, err error) {
 	defer func() {
 		if err != nil {
-			err = &os.PathError{Op: "stat", Path: name, Err: err}
+			err = &os.PathError{Op: "stat", Path: name, Err: fileErrorCause(err)}
 		}
 	}()
 
@@ -30,7 +30,7 @@ func (fsys *BackupFS) Stat(name string) (_ fs.FileInfo, err error) {
 func (fsys *BackupFS) Readlink(name string) (_ string, err error) {
 	defer func() {
 		if err != nil {
-			err = &os.PathError{Op: "readlink", Path: name, Err: err}
+			err = &os.PathError{Op: "readlink", Path: name, Err: fileErrorCause(err)}
 		}
 	}()
 

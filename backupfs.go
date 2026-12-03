@@ -11,6 +11,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 )
 
@@ -204,16 +205,16 @@ func (fsys *BackupFS) ForceBackup(name string) (err error) {
 	defer fsys.mu.Unlock()
 
 	lookup := newOperationLookup(fsys.base)
-	resolvedName, info, err := resolvePathWithInfo(lookup, name, followFinalSymlink)
+	resolved, err := resolvePathWithInfo(lookup, name, followFinalSymlink)
 	if err != nil {
 		return err
 	}
 
-	err = fsys.tryRemoveBackup(resolvedName)
+	err = fsys.tryRemoveBackup(resolved.name)
 	if err != nil {
 		return err
 	}
-	err = fsys.tryBackup(lookup, resolvedName, info)
+	err = fsys.tryBackup(lookup, resolved.name, resolved.info)
 	if err != nil {
 		return err
 	}
@@ -226,7 +227,7 @@ func (fsys *BackupFS) ForceBackup(name string) (err error) {
 func (fsys *BackupFS) Create(name string) (_ File, err error) {
 	defer func() {
 		if err != nil {
-			err = &os.PathError{Op: "create", Path: name, Err: err}
+			err = &os.PathError{Op: "open", Path: name, Err: fileErrorCause(err)}
 		}
 	}()
 	fsys.mu.Lock()
@@ -242,6 +243,9 @@ func (fsys *BackupFS) Create(name string) (_ File, err error) {
 	if err != nil {
 		return nil, err
 	}
+	if resolvedName != name {
+		return newPrefixFile(file, name, name), nil
+	}
 	return file, nil
 }
 
@@ -250,7 +254,7 @@ func (fsys *BackupFS) Create(name string) (_ File, err error) {
 func (fsys *BackupFS) Mkdir(name string, perm fs.FileMode) (err error) {
 	defer func() {
 		if err != nil {
-			err = &os.PathError{Op: "mkdir", Path: name, Err: err}
+			err = &os.PathError{Op: "mkdir", Path: name, Err: fileErrorCause(err)}
 		}
 	}()
 	fsys.mu.Lock()
@@ -273,7 +277,7 @@ func (fsys *BackupFS) Mkdir(name string, perm fs.FileMode) (err error) {
 func (fsys *BackupFS) MkdirAll(name string, perm fs.FileMode) (err error) {
 	defer func() {
 		if err != nil {
-			err = &os.PathError{Op: "mkdir_all", Path: name, Err: err}
+			err = &os.PathError{Op: "mkdir", Path: name, Err: fileErrorCause(err)}
 		}
 	}()
 
@@ -286,6 +290,14 @@ func (fsys *BackupFS) MkdirAll(name string, perm fs.FileMode) (err error) {
 	}
 
 	err = fsys.base.MkdirAll(resolvedName, perm)
+	if pe, ok := err.(*os.PathError); ok && pe.Path != resolvedName {
+		// os.MkdirAll reports the parent at which creation first failed.
+		if rest, ok := strings.CutPrefix(resolvedName, pe.Path+separator); ok {
+			for range strings.Count(rest, separator) + 1 {
+				name = filepath.Dir(name)
+			}
+		}
+	}
 	if err != nil {
 		return err
 	}
@@ -296,7 +308,7 @@ func (fsys *BackupFS) MkdirAll(name string, perm fs.FileMode) (err error) {
 func (fsys *BackupFS) OpenFile(name string, flag int, perm fs.FileMode) (_ File, err error) {
 	defer func() {
 		if err != nil {
-			err = &os.PathError{Op: "open", Path: name, Err: err}
+			err = &os.PathError{Op: "open", Path: name, Err: fileErrorCause(err)}
 		}
 	}()
 
@@ -329,6 +341,9 @@ func (fsys *BackupFS) OpenFile(name string, flag int, perm fs.FileMode) (_ File,
 	if err != nil {
 		return nil, err
 	}
+	if resolvedName != name {
+		return newPrefixFile(file, name, name), nil
+	}
 	return file, nil
 }
 
@@ -343,7 +358,7 @@ func (fsys *BackupFS) Remove(name string) (err error) {
 func (fsys *BackupFS) remove(lookup FS, name string, resolvedInfo ...fs.FileInfo) (err error) {
 	defer func() {
 		if err != nil {
-			err = &os.PathError{Op: "remove", Path: name, Err: err}
+			err = &os.PathError{Op: "remove", Path: name, Err: fileErrorCause(err)}
 		}
 	}()
 
@@ -374,9 +389,15 @@ func (fsys *BackupFS) remove(lookup FS, name string, resolvedInfo ...fs.FileInfo
 // does not fail if the path does not exist (return nil).
 // not supported
 func (fsys *BackupFS) RemoveAll(name string) (err error) {
+	if name == "" {
+		return nil
+	}
+	if name == "." || (len(name) >= 2 && name[len(name)-1] == '.' && os.IsPathSeparator(name[len(name)-2])) {
+		return &os.PathError{Op: "RemoveAll", Path: name, Err: syscall.EINVAL}
+	}
 	defer func() {
 		if err != nil {
-			err = &os.PathError{Op: "remove_all", Path: name, Err: err}
+			err = &os.PathError{Op: "remove_all", Path: name, Err: fileErrorCause(err)}
 		}
 	}()
 	fsys.mu.Lock()
@@ -452,7 +473,7 @@ func (fsys *BackupFS) RemoveAll(name string) (err error) {
 func (fsys *BackupFS) Rename(oldname, newname string) (err error) {
 	defer func() {
 		if err != nil {
-			err = &os.LinkError{Op: "rename", Old: oldname, New: newname, Err: err}
+			err = &os.LinkError{Op: "rename", Old: oldname, New: newname, Err: fileErrorCause(err)}
 		}
 	}()
 	fsys.mu.Lock()
@@ -532,7 +553,7 @@ func (fsys *BackupFS) renameDir(lookup FS, oldDir, newDir string, sourceInfo fs.
 func (fsys *BackupFS) Chmod(name string, mode fs.FileMode) (err error) {
 	defer func() {
 		if err != nil {
-			err = &os.PathError{Op: "chmod", Path: name, Err: err}
+			err = &os.PathError{Op: "chmod", Path: name, Err: fileErrorCause(err)}
 		}
 	}()
 	fsys.mu.Lock()
@@ -554,7 +575,7 @@ func (fsys *BackupFS) Chmod(name string, mode fs.FileMode) (err error) {
 func (fsys *BackupFS) Chown(name string, uid, gid int) (err error) {
 	defer func() {
 		if err != nil {
-			err = &os.PathError{Op: "chown", Path: name, Err: err}
+			err = &os.PathError{Op: "chown", Path: name, Err: fileErrorCause(err)}
 		}
 	}()
 	fsys.mu.Lock()
@@ -576,7 +597,7 @@ func (fsys *BackupFS) Chown(name string, uid, gid int) (err error) {
 func (fsys *BackupFS) Chtimes(name string, atime, mtime time.Time) (err error) {
 	defer func() {
 		if err != nil {
-			err = &os.PathError{Op: "chtimes", Path: name, Err: err}
+			err = &os.PathError{Op: "chtimes", Path: name, Err: fileErrorCause(err)}
 		}
 	}()
 	fsys.mu.Lock()
@@ -598,7 +619,7 @@ func (fsys *BackupFS) Chtimes(name string, atime, mtime time.Time) (err error) {
 func (fsys *BackupFS) Symlink(oldname, newname string) (err error) {
 	defer func() {
 		if err != nil {
-			err = &os.LinkError{Op: "symlink", Old: oldname, New: newname, Err: err}
+			err = &os.LinkError{Op: "symlink", Old: oldname, New: newname, Err: fileErrorCause(err)}
 		}
 	}()
 	fsys.mu.Lock()
@@ -621,7 +642,7 @@ func (fsys *BackupFS) Symlink(oldname, newname string) (err error) {
 func (fsys *BackupFS) Lchown(name string, uid, gid int) (err error) {
 	defer func() {
 		if err != nil {
-			err = &os.PathError{Op: "lchown", Path: name, Err: err}
+			err = &os.PathError{Op: "lchown", Path: name, Err: fileErrorCause(err)}
 		}
 	}()
 	fsys.mu.Lock()
@@ -978,11 +999,15 @@ func (fsys *BackupFS) tryRemoveBackup(resolvedName string) (err error) {
 
 func (fsys *BackupFS) resolveAndBackup(name string, mode pathResolution) (string, error) {
 	lookup := newOperationLookup(fsys.base)
-	resolved, info, err := resolvePathWithInfo(lookup, name, mode)
+	resolved, err := resolvePathWithInfo(lookup, name, mode)
 	if err != nil {
 		return "", err
 	}
-	return resolved, fsys.tryBackup(lookup, resolved, info)
+	snapshot := resolved.name
+	if resolved.blockingParent != "" {
+		snapshot = resolved.blockingParent
+	}
+	return resolved.name, fsys.tryBackup(lookup, snapshot, resolved.info)
 }
 
 func (fsys *BackupFS) tryBackup(lookup FS, resolvedName string, knownInfo ...fs.FileInfo) (err error) {
@@ -1100,4 +1125,22 @@ func (fsys *BackupFS) backupRequired(lookup FS, resolvedName string, knownInfo .
 	}
 
 	return info, true, nil
+}
+
+// The os.Is* predicates inspect one PathError or LinkError. Expose the native
+// cause directly while keeping snapshot errors and their context intact.
+func fileErrorCause(err error) error {
+	for {
+		switch e := err.(type) {
+		case *os.PathError:
+			if e.Op == "try_backup" {
+				return err
+			}
+			err = e.Err
+		case *os.LinkError:
+			err = e.Err
+		default:
+			return err
+		}
+	}
 }

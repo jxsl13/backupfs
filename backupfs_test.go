@@ -1368,7 +1368,7 @@ func TestBackupFS_MkdirAllReusesResolvedMetadata(t *testing.T) {
 					require.Error(t, err)
 					var pathError *os.PathError
 					require.ErrorAs(t, err, &pathError)
-					require.Equal(t, "mkdir_all", pathError.Op)
+					require.Equal(t, "mkdir", pathError.Op)
 					require.Equal(t, target, pathError.Path)
 					mustEqualFSState(t, baseFSState, base, "/")
 				} else {
