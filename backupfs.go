@@ -8,6 +8,7 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strings"
 	"sync"
@@ -849,18 +850,39 @@ func (fsys *BackupFS) Rollback() (multiErr error) {
 func removeRollbackPaths(fsys FS, paths []string, description string) (multiErr error) {
 	sort.Sort(ByMostFilePathSeparators(paths))
 	for _, path := range paths {
-		// Remove only tracked entries; an untracked child must keep its directory alive.
-		err := fsys.Remove(path)
-		if err == nil || isNotFoundError(err) {
-			continue
+		if err := removeRollbackPath(fsys, path); err != nil {
+			multiErr = errors.Join(multiErr, fmt.Errorf("failed to remove %s %s: %w", description, path, err))
 		}
-		// A layer can hide an entry on lookup but deny its removal.
-		if _, exists, statErr := lexists(fsys, path); statErr == nil && !exists {
-			continue
-		}
-		multiErr = errors.Join(multiErr, fmt.Errorf("failed to remove %s %s: %w", description, path, err))
 	}
 	return multiErr
+}
+
+func removeRollbackPath(fsys FS, path string) error {
+	// Remove only tracked entries. An untracked child must keep its directory alive.
+	err := fsys.Remove(path)
+	if err == nil || isNotFoundError(err) {
+		return nil
+	}
+	// A layer can hide an entry on lookup but deny its removal.
+	info, exists, statErr := lexists(fsys, path)
+	if statErr != nil {
+		return err
+	}
+	if !exists {
+		return nil
+	}
+	// Windows denies removal of a directory with the read-only attribute.
+	if runtime.GOOS != "windows" || !errors.Is(err, fs.ErrPermission) || !info.IsDir() || info.Mode()&0200 != 0 {
+		return err
+	}
+	mode := info.Mode().Perm()
+	if err := fsys.Chmod(path, mode|0200); err != nil {
+		return err
+	}
+	if err := fsys.Remove(path); err != nil && !isNotFoundError(err) {
+		return errors.Join(err, fsys.Chmod(path, mode))
+	}
+	return nil
 }
 
 func (fsys *BackupFS) prepareRestoreDir(path string) (fs.FileInfo, error) {
