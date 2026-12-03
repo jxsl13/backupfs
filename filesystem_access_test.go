@@ -1,6 +1,7 @@
 package backupfs
 
 import (
+	"encoding/json"
 	"io"
 	"os"
 	"path/filepath"
@@ -30,25 +31,43 @@ func TestFilesystemAccesses(t *testing.T) {
 
 	baseCalls, backupCalls := newCountingFS(base), newCountingFS(backup)
 	fsys := NewBackupFS(baseCalls, backupCalls)
-	measure := func(name string, maxBase, maxBackup int, run func()) {
+	// Per-operation limits override the original measured counts where they differ.
+	var reference struct {
+		Workloads map[string]map[string]struct {
+			Baseline map[string]int
+			Limits   map[string]int
+		}
+	}
+	data, err := os.ReadFile("testdata/fs_access_baseline.json")
+	require.NoError(t, err)
+	require.NoError(t, json.Unmarshal(data, &reference))
+	measure := func(name string, run func()) {
 		t.Helper()
 		run()
 		for _, layer := range []struct {
 			name  string
 			calls map[string]int
-			limit int
 		}{
-			{"base", baseCalls.takeCounts(), maxBase},
-			{"backup", backupCalls.takeCounts(), maxBackup},
+			{"base", baseCalls.takeCounts()},
+			{"backup", backupCalls.takeCounts()},
 		} {
-			total := 0
-			for _, n := range layer.calls {
+			budget, ok := reference.Workloads[name][layer.name]
+			require.True(t, ok, "missing reference for %s %s", name, layer.name)
+			before, total := 0, 0
+			for _, n := range budget.Baseline {
+				before += n
+			}
+			for op, n := range layer.calls {
 				total += n
+				limit, ok := budget.Limits[op]
+				if !ok {
+					limit = budget.Baseline[op]
+				}
+				if n > limit {
+					t.Errorf("%s %s: %d %s calls, budget %d", name, layer.name, n, op, limit)
+				}
 			}
-			t.Logf("%s | %s | total=%d | %v", name, layer.name, total, layer.calls)
-			if layer.calls["Lstat"] > layer.limit {
-				t.Errorf("%s %s: %d Lstat calls, budget %d", name, layer.name, layer.calls["Lstat"], layer.limit)
-			}
+			t.Logf("%s | %s | baseline=%d total=%d | %v", name, layer.name, before, total, layer.calls)
 		}
 	}
 	write := func(path, contents string) {
@@ -60,7 +79,7 @@ func TestFilesystemAccesses(t *testing.T) {
 		require.NoError(t, f.Close())
 	}
 
-	measure("read only", 0, 0, func() {
+	measure("read only", func() {
 		f, err := fsys.OpenFile(file, os.O_RDONLY, 0)
 		require.NoError(t, err)
 		b, err := io.ReadAll(f)
@@ -68,26 +87,26 @@ func TestFilesystemAccesses(t *testing.T) {
 		require.NoError(t, f.Close())
 		require.Equal(t, "original", string(b))
 	})
-	measure("first overwrite", 0, 0, func() { write(file, "first") })
-	measure("repeat overwrite", 0, 0, func() { write(file, "second") })
-	measure("overwrite via link", 0, 0, func() { write(link, "third") })
-	measure("create directories", 0, 0, func() { require.NoError(t, fsys.MkdirAll(stage, 0755)) })
-	measure("create file", 0, 0, func() { write(filepath.Join(stage, "new"), "new") })
-	measure("rename sibling", 0, 0, func() {
+	measure("first overwrite", func() { write(file, "first") })
+	measure("repeat overwrite", func() { write(file, "second") })
+	measure("overwrite via link", func() { write(link, "third") })
+	measure("create directories", func() { require.NoError(t, fsys.MkdirAll(stage, 0755)) })
+	measure("create file", func() { write(filepath.Join(stage, "new"), "new") })
+	measure("rename sibling", func() {
 		require.NoError(t, fsys.Rename(filepath.Join(stage, "new"), filepath.Join(stage, "renamed")))
 	})
-	measure("refresh snapshot", 0, 0, func() {
+	measure("refresh snapshot", func() {
 		require.NoError(t, fsys.ForceBackup(leaf))
 		require.NoError(t, fsys.ForceBackup(leaf))
 	})
-	measure("rename tree", 0, 0, func() { require.NoError(t, fsys.Rename(tree, moved)) })
-	measure("remove moved tree", 0, 0, func() { require.NoError(t, fsys.RemoveAll(moved)) })
-	measure("rollback", 0, 0, func() { require.NoError(t, fsys.Rollback()) })
+	measure("rename tree", func() { require.NoError(t, fsys.Rename(tree, moved)) })
+	measure("remove moved tree", func() { require.NoError(t, fsys.RemoveAll(moved)) })
+	measure("rollback", func() { require.NoError(t, fsys.Rollback()) })
 	mustEqualFSState(t, baseState, base, root)
 	mustEqualFSState(t, backupState, backup, "/")
 
-	measure("remove original tree", 0, 0, func() { require.NoError(t, fsys.RemoveAll(tree)) })
-	measure("rollback removal", 0, 0, func() { require.NoError(t, fsys.Rollback()) })
+	measure("remove original tree", func() { require.NoError(t, fsys.RemoveAll(tree)) })
+	measure("rollback removal", func() { require.NoError(t, fsys.Rollback()) })
 	mustEqualFSState(t, baseState, base, root)
 	mustEqualFSState(t, backupState, backup, "/")
 }
@@ -137,4 +156,15 @@ func TestMkdirAllBelowMissingParent(t *testing.T) {
 	require.Equal(t, 2, counted.takeCounts()["Lstat"], "volume root and first missing directory")
 	require.NoError(t, fsys.Rollback())
 	mustNotExist(t, base, root)
+}
+
+func TestRollbackPreservesUntrackedChild(t *testing.T) {
+	_, base, _, fsys := NewTestBackupFS(t)
+	dir := testutils.AbsFilePath(t, "/new")
+	child := filepath.Join(dir, "untracked")
+	require.NoError(t, fsys.Mkdir(dir, 0755))
+	createFile(t, base, child, "keep")
+
+	require.ErrorIs(t, fsys.Rollback(), ErrRollbackFailed)
+	fileMustContainText(t, base, child, "keep")
 }
