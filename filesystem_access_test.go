@@ -91,3 +91,20 @@ func TestFilesystemAccesses(t *testing.T) {
 	mustEqualFSState(t, baseState, base, root)
 	mustEqualFSState(t, backupState, backup, "/")
 }
+
+func TestRenameRechecksSymlinkParent(t *testing.T) {
+	_, base, backup, _ := NewTestBackupFS(t)
+	counted := newCountingFS(base)
+	fsys := NewBackupFS(counted, backup)
+	root := testutils.AbsFilePath(t, "/work")
+	link := filepath.Join(root, "view")
+
+	for _, dir := range []string{"one", "two"} {
+		createFile(t, base, filepath.Join(root, dir, "from"), dir)
+		require.NoError(t, base.Symlink(dir, link))
+		require.NoError(t, fsys.Rename(filepath.Join(link, "from"), filepath.Join(link, "to")))
+		fileMustContainText(t, base, filepath.Join(root, dir, "to"), dir)
+		require.Equal(t, 1, counted.takeCounts()["Readlink"])
+		require.NoError(t, base.Remove(link))
+	}
+}

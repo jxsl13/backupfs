@@ -150,7 +150,7 @@ func copyDir(fsys FS, name string, info fs.FileInfo) (err error) {
 
 	// https://pkg.go.dev/os#Chown
 	// Windows & Plan9 not supported
-	err = ignoreChownError(chown(info, name, fsys))
+	err = ignoreChownError(chown(info, newDirInfo, name, fsys))
 	if err != nil {
 		return err
 	}
@@ -203,7 +203,7 @@ func copyFile(fsys FS, name string, info fs.FileInfo, sourceFile File) (err erro
 	// might cause a windows error that this function is not implemented by the OS
 	// in a unix fassion
 	// permission and not implemented errors are ignored
-	err = ignoreChownError(chown(info, name, fsys))
+	err = ignoreChownError(chown(info, newFileInfo, name, fsys))
 	if err != nil {
 		return err
 	}
@@ -254,25 +254,16 @@ func copySymlink(source, target FS, name string, info fs.FileInfo) (err error) {
 
 // Chown is an operating system dependent implementation.
 // only tries to change owner in cas ethat the owner differs
-func chown(from fs.FileInfo, toName string, fsys FS) error {
-
-	oldOwnerFi, err := fsys.Lstat(toName)
-	if err != nil {
-		return fmt.Errorf("lstat for chown failed: %w", err)
-	}
-
-	oldUid := toUID(oldOwnerFi)
-	oldGid := toGID(oldOwnerFi)
+func chown(from, to fs.FileInfo, toName string, fsys FS) error {
+	oldUid := toUID(to)
+	oldGid := toGID(to)
 
 	newUid := toUID(from)
 	newGid := toGID(from)
 
 	// only update when something changed
 	if oldUid != newUid || oldGid != newGid {
-		err = fsys.Chown(toName, toUID(from), toGID(from))
-		if err != nil {
-			return err
-		}
+		return fsys.Chown(toName, newUid, newGid)
 	}
 	return nil
 }
@@ -392,6 +383,45 @@ func isAbs(name string) bool {
 type resolverFS interface {
 	Lstat(name string) (fs.FileInfo, error)
 	Readlink(name string) (string, error)
+}
+
+// An operationLookup lives only during the preparation of a single base mutation.
+// It shares observations between path resolution and snapshotting.
+type operationLookup struct {
+	resolverFS
+	paths map[string]pathObservation
+}
+
+type pathObservation struct {
+	info fs.FileInfo
+	err  error
+	link string
+}
+
+func newOperationLookup(base resolverFS) *operationLookup {
+	return &operationLookup{resolverFS: base, paths: make(map[string]pathObservation)}
+}
+
+func (l *operationLookup) Lstat(name string) (fs.FileInfo, error) {
+	if p, ok := l.paths[name]; ok {
+		return p.info, p.err
+	}
+	info, err := l.resolverFS.Lstat(name)
+	l.paths[name] = pathObservation{info: info, err: err}
+	return info, err
+}
+
+func (l *operationLookup) Readlink(name string) (string, error) {
+	p, observed := l.paths[name]
+	if p.link != "" {
+		return p.link, nil
+	}
+	link, err := l.resolverFS.Readlink(name)
+	if observed && err == nil {
+		p.link = link
+		l.paths[name] = p
+	}
+	return link, err
 }
 
 func resolvePath(fsys resolverFS, filePath string) (resolvedFilePath string, err error) {
