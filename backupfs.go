@@ -1081,8 +1081,8 @@ func (fsys *BackupFS) resolveAndBackup(lookup FS, name string, mode pathResoluti
 	if err != nil {
 		return "", err
 	}
-	if mode == createDirectories && info != nil && info.IsDir() {
-		// MkdirAll leaves an existing directory and its parents untouched.
+	if mode == createDirectories && info != nil {
+		// MkdirAll never replaces an existing entry, even when it returns an error.
 		return resolved, nil
 	}
 	return resolved, fsys.tryBackup(lookup, resolved, info)

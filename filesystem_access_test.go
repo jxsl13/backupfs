@@ -189,7 +189,7 @@ func TestStatRegularFileAccesses(t *testing.T) {
 	require.Equal(t, budget, counted.takeCounts())
 }
 
-func TestMkdirAllExistingDirectorySkipsBackup(t *testing.T) {
+func TestMkdirAllExistingEntrySkipsBackup(t *testing.T) {
 	_, base, _, _ := NewTestBackupFS(t)
 	counted := newCountingFS(NewOSFS())
 	backup, err := NewPrefixFS(counted, t.TempDir())
