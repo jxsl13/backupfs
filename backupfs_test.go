@@ -1174,6 +1174,7 @@ func TestBackupFS_SymlinkReusesResolvedMetadata(t *testing.T) {
 			if test.existingFile || test.existingLink {
 				require.ErrorIs(t, err, os.ErrExist)
 				mustEqualFSState(t, baseFSState, base, "/")
+				mustEqualFSState(t, backupFSState, backup, "/")
 			} else {
 				require.NoError(t, err)
 				linked, err := base.Readlink(destination)
@@ -1182,9 +1183,6 @@ func TestBackupFS_SymlinkReusesResolvedMetadata(t *testing.T) {
 			}
 			require.Equal(t, 1, counting.calls[destination], "reuse destination metadata from path resolution")
 			require.Zero(t, counting.calls[source], "creating a link must not follow the destination")
-			if test.existingLink {
-				symlinkMustExistWithTragetPath(t, backup, destination, "source")
-			}
 			require.NoError(t, backupFS.Rollback())
 			mustEqualFSState(t, baseFSState, base, "/")
 			mustEqualFSState(t, backupFSState, backup, "/")

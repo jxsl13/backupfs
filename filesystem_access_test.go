@@ -160,6 +160,19 @@ func TestHiddenFSRemoveAllSkipsHiddenSubtree(t *testing.T) {
 	mustNotExist(t, base, visible)
 }
 
+func TestHiddenFSRemoveAllWithoutHiddenPaths(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "tree")
+	createFile(t, NewOSFS(), filepath.Join(dir, "sub", "file"), "data")
+	calls := newCountingFS(NewOSFS())
+	fsys, err := NewHiddenFS(calls)
+	require.NoError(t, err)
+
+	for range 2 {
+		require.NoError(t, fsys.RemoveAll(dir))
+		require.Equal(t, map[string]int{"RemoveAll": 1}, calls.takeCounts())
+	}
+}
+
 func TestMkdirAllBelowMissingParent(t *testing.T) {
 	_, base, backup, _ := NewTestBackupFS(t)
 	counted := newCountingFS(base)
