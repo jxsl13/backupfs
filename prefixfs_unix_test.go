@@ -1,0 +1,49 @@
+//go:build linux || darwin
+
+package backupfs
+
+import (
+	"os"
+	"path/filepath"
+	"testing"
+
+	"github.com/stretchr/testify/require"
+)
+
+func TestPrefixFSUnixOpenPathMatchesOS(t *testing.T) {
+	for _, path := range []string{"file/", "alias/../file", "missing/../file", `C:\literal`} {
+		t.Run(path, func(t *testing.T) {
+			run := func(prefix bool) (string, string, bool) {
+				dir := t.TempDir()
+				require.NoError(t, os.MkdirAll(filepath.Join(dir, "nested", "dir"), 0755))
+				require.NoError(t, os.Symlink("nested/dir", filepath.Join(dir, "alias")))
+				for _, name := range []string{"file", "nested/file"} {
+					require.NoError(t, os.WriteFile(filepath.Join(dir, name), []byte(name), 0600))
+				}
+				var fsys FS = NewOSFS()
+				name := dir + "/" + path
+				if prefix {
+					var err error
+					fsys, err = NewPrefixFS(fsys, dir)
+					require.NoError(t, err)
+					name = path
+				}
+				f, err := fsys.Create(name)
+				if err == nil {
+					require.NoError(t, f.Close())
+				}
+				read := func(name string) string {
+					data, err := os.ReadFile(filepath.Join(dir, name))
+					require.NoError(t, err)
+					return string(data)
+				}
+				return read("file"), read("nested/file"), err == nil
+			}
+			wantFile, wantNested, wantOK := run(false)
+			gotFile, gotNested, gotOK := run(true)
+			require.Equal(t, wantOK, gotOK)
+			require.Equal(t, wantFile, gotFile)
+			require.Equal(t, wantNested, gotNested)
+		})
+	}
+}
