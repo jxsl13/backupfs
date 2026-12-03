@@ -197,21 +197,27 @@ func TestHiddenFSRemoveAllReusesResolvedDirectory(t *testing.T) {
 }
 
 func TestCopySymlinkOwnershipAccesses(t *testing.T) {
-	base := NewOSFS()
-	root := t.TempDir()
-	target, source, dest := filepath.Join(root, "target"), filepath.Join(root, "source"), filepath.Join(root, "dest")
-	createFile(t, base, target, "data")
-	require.NoError(t, base.Symlink(target, source))
-	info, err := base.Lstat(source)
+	src, err := NewPrefixFS(NewOSFS(), t.TempDir())
 	require.NoError(t, err)
-	calls := newCountingFS(base)
-	require.NoError(t, copySymlink(base, calls, dest, info))
-	want := map[string]int{"Symlink": 1}
+	calls := newCountingFS(NewOSFS())
+	dst, err := NewPrefixFS(calls, t.TempDir())
+	require.NoError(t, err)
+	createFile(t, src, "target", "source")
+	createFile(t, dst, "target", "copied link target")
+	require.NoError(t, src.Symlink("target", "link"))
+	info, err := src.Lstat("link")
+	require.NoError(t, err)
+	calls.takeCounts()
+
+	require.NoError(t, copySymlink(src, dst, "link", info))
+	accesses := calls.takeCounts()
+	require.Equal(t, 1, accesses["Symlink"])
+	want := 0
 	if runtime.GOOS != "windows" {
-		want["Lchown"] = 1
+		want = 1
 	}
-	require.Equal(t, want, calls.takeCounts())
-	fileMustContainText(t, base, dest, "data")
+	require.Equal(t, want, accesses["Lchown"])
+	fileMustContainText(t, dst, "link", "copied link target")
 }
 
 func TestMkdirAllBelowMissingParent(t *testing.T) {
