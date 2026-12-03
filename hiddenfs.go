@@ -195,9 +195,10 @@ func (s *HiddenFS) RemoveAll(name string) error {
 		return &os.PathError{Op: "remove_all", Path: name, Err: ErrHiddenNotExist}
 	}
 
+	var fi fs.FileInfo
 	if removeAllNeedsOriginalPath(name) {
 		// Delegate only after checking the resolved subtree for hidden entries.
-		root, err := resolvePath(s.base, name)
+		root, info, err := resolvePathWithInfo(s.base, name, followFinalSymlink)
 		if err != nil {
 			return err
 		}
@@ -215,12 +216,14 @@ func (s *HiddenFS) RemoveAll(name string) error {
 		if !protected {
 			return s.base.RemoveAll(name)
 		}
-		name = root
+		name, fi = root, info
 	}
 
-	fi, err := s.base.Lstat(name)
-	if err != nil {
-		return &os.PathError{Op: "remove_all", Path: name, Err: err}
+	if fi == nil {
+		fi, err = s.base.Lstat(name)
+		if err != nil {
+			return &os.PathError{Op: "remove_all", Path: name, Err: err}
+		}
 	}
 
 	// if it's a file or a symlink, directly remove it

@@ -5,6 +5,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 
 	"github.com/jxsl13/backupfs/internal/testutils"
@@ -171,6 +172,52 @@ func TestHiddenFSRemoveAllWithoutHiddenPaths(t *testing.T) {
 		require.NoError(t, fsys.RemoveAll(dir))
 		require.Equal(t, map[string]int{"RemoveAll": 1}, calls.takeCounts())
 	}
+}
+
+func TestHiddenFSRemoveAllReusesResolvedDirectory(t *testing.T) {
+	base := NewOSFS()
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	require.NoError(t, err)
+	sub, hidden, visible := filepath.Join(root, "sub"), filepath.Join(root, "hidden"), filepath.Join(root, "visible")
+	require.NoError(t, base.Mkdir(sub, 0700))
+	createFile(t, base, hidden, "keep")
+	createFile(t, base, visible, "remove")
+	calls := newCountingFS(base)
+	fsys, err := NewHiddenFS(calls, hidden)
+	require.NoError(t, err)
+	name := sub + separator + ".."
+
+	_, _, err = resolvePathWithInfo(calls, name, followFinalSymlink)
+	require.NoError(t, err)
+	resolution := calls.takeCounts()["Lstat"]
+	require.NoError(t, fsys.RemoveAll(name))
+	require.Equal(t, resolution+2, calls.takeCounts()["Lstat"], "resolution plus the two visible children")
+	fileMustContainText(t, base, hidden, "keep")
+	mustNotExist(t, base, visible)
+}
+
+func TestCopySymlinkOwnershipAccesses(t *testing.T) {
+	src, err := NewPrefixFS(NewOSFS(), t.TempDir())
+	require.NoError(t, err)
+	calls := newCountingFS(NewOSFS())
+	dst, err := NewPrefixFS(calls, t.TempDir())
+	require.NoError(t, err)
+	createFile(t, src, "target", "source")
+	createFile(t, dst, "target", "copied link target")
+	require.NoError(t, src.Symlink("target", "link"))
+	info, err := src.Lstat("link")
+	require.NoError(t, err)
+	calls.takeCounts()
+
+	require.NoError(t, copySymlink(src, dst, "link", info))
+	want := map[string]int{"Symlink": 1}
+	if runtime.GOOS == "windows" {
+		want["Lstat"] = 1 // PrefixFS checks the mapped volume directory.
+	} else {
+		want["Lchown"] = 1
+	}
+	require.Equal(t, want, calls.takeCounts())
+	fileMustContainText(t, dst, "link", "copied link target")
 }
 
 func TestMkdirAllBelowMissingParent(t *testing.T) {

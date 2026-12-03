@@ -255,7 +255,11 @@ func copySymlink(source, target FS, name string, info fs.FileInfo) (err error) {
 		return err
 	}
 
-	return ignoreChownError(target.Lchown(name, toUID(info), toGID(info)))
+	uid, gid := toUID(info), toGID(info)
+	if uid == -1 && gid == -1 {
+		return nil
+	}
+	return ignoreChownError(target.Lchown(name, uid, gid))
 }
 
 // Chown is an operating system dependent implementation.
