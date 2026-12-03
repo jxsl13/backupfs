@@ -152,8 +152,8 @@ func TestBackupFSCreateMatchesOSPath(t *testing.T) {
 }
 
 func TestBackupFSMkdirAllMatchesOSParentTraversal(t *testing.T) {
-	run := func(fsys FS, dir string) (bool, bool) {
-		path := dir + string(os.PathSeparator) + filepath.FromSlash("first/../last")
+	run := func(t *testing.T, fsys FS, dir, suffix string) (bool, bool) {
+		path := dir + string(os.PathSeparator) + filepath.FromSlash(suffix)
 		require.NoError(t, fsys.MkdirAll(path, 0755))
 		isDir := func(name string) bool {
 			info, err := fsys.Stat(filepath.Join(dir, name))
@@ -167,12 +167,16 @@ func TestBackupFSMkdirAllMatchesOSParentTraversal(t *testing.T) {
 		}
 		return first, last
 	}
-	wantFirst, wantLast := run(NewOSFS(), t.TempDir())
-	_, base, _, bfs := NewTestBackupFS(t)
-	require.NoError(t, base.Mkdir("/work", 0755))
-	gotFirst, gotLast := run(bfs, "/work")
-	require.Equal(t, wantFirst, gotFirst)
-	require.Equal(t, wantLast, gotLast)
+	for _, suffix := range []string{"first/../last", "first/../"} {
+		t.Run(suffix, func(t *testing.T) {
+			wantFirst, wantLast := run(t, NewOSFS(), t.TempDir(), suffix)
+			_, base, _, bfs := NewTestBackupFS(t)
+			require.NoError(t, base.Mkdir("/work", 0755))
+			gotFirst, gotLast := run(t, bfs, "/work", suffix)
+			require.Equal(t, wantFirst, gotFirst)
+			require.Equal(t, wantLast, gotLast)
+		})
+	}
 }
 
 func TestBackupFSMatchesOSSymlinkLimit(t *testing.T) {
