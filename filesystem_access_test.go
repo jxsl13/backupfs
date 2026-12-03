@@ -210,13 +210,13 @@ func TestCopySymlinkOwnershipAccesses(t *testing.T) {
 	calls.takeCounts()
 
 	require.NoError(t, copySymlink(src, dst, "link", info))
-	accesses := calls.takeCounts()
-	require.Equal(t, 1, accesses["Symlink"])
-	want := 0
-	if runtime.GOOS != "windows" {
-		want = 1
+	want := map[string]int{"Symlink": 1}
+	if runtime.GOOS == "windows" {
+		want["Lstat"] = 1 // PrefixFS checks the mapped volume directory.
+	} else {
+		want["Lchown"] = 1
 	}
-	require.Equal(t, want, accesses["Lchown"])
+	require.Equal(t, want, calls.takeCounts())
 	fileMustContainText(t, dst, "link", "copied link target")
 }
 
