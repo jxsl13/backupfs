@@ -176,7 +176,8 @@ func TestHiddenFSRemoveAllWithoutHiddenPaths(t *testing.T) {
 
 func TestHiddenFSRemoveAllReusesResolvedDirectory(t *testing.T) {
 	base := NewOSFS()
-	root := t.TempDir()
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	require.NoError(t, err)
 	sub, hidden, visible := filepath.Join(root, "sub"), filepath.Join(root, "hidden"), filepath.Join(root, "visible")
 	require.NoError(t, base.Mkdir(sub, 0700))
 	createFile(t, base, hidden, "keep")
@@ -195,21 +196,22 @@ func TestHiddenFSRemoveAllReusesResolvedDirectory(t *testing.T) {
 	mustNotExist(t, base, visible)
 }
 
-func TestCopySymlinkWithoutOwnership(t *testing.T) {
-	if runtime.GOOS != "windows" {
-		t.Skip("Windows symlink metadata has no uid or gid")
-	}
+func TestCopySymlinkOwnershipAccesses(t *testing.T) {
 	base := NewOSFS()
-	source, dest := filepath.Join(t.TempDir(), "link"), filepath.Join(t.TempDir(), "link")
-	require.NoError(t, base.Symlink("missing", source))
+	root := t.TempDir()
+	target, source, dest := filepath.Join(root, "target"), filepath.Join(root, "source"), filepath.Join(root, "dest")
+	createFile(t, base, target, "data")
+	require.NoError(t, base.Symlink(target, source))
 	info, err := base.Lstat(source)
 	require.NoError(t, err)
 	calls := newCountingFS(base)
 	require.NoError(t, copySymlink(base, calls, dest, info))
-	require.Equal(t, map[string]int{"Symlink": 1}, calls.takeCounts())
-	got, err := base.Readlink(dest)
-	require.NoError(t, err)
-	require.Equal(t, "missing", got)
+	want := map[string]int{"Symlink": 1}
+	if runtime.GOOS != "windows" {
+		want["Lchown"] = 1
+	}
+	require.Equal(t, want, calls.takeCounts())
+	fileMustContainText(t, base, dest, "data")
 }
 
 func TestMkdirAllBelowMissingParent(t *testing.T) {
