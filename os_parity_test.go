@@ -200,26 +200,32 @@ func TestBackupFSMatchesOSSymlinkLimit(t *testing.T) {
 	}
 }
 
-func TestBackupFSRemoveAllMatchesOSDotSlash(t *testing.T) {
-	dir := filepath.Join(t.TempDir(), "dir")
-	path := dir + string(os.PathSeparator) + "." + string(os.PathSeparator)
-	file := filepath.Join(dir, "child")
-	run := func(fsys FS) (error, bool, bool) {
-		require.NoError(t, os.MkdirAll(dir, 0755))
-		require.NoError(t, os.WriteFile(file, []byte("original"), 0600))
-		err := fsys.RemoveAll(path)
-		_, dirErr := os.Stat(dir)
-		_, fileErr := os.Stat(file)
-		return err, dirErr == nil, fileErr == nil
+func TestBackupFSRemoveAllMatchesOSDotPaths(t *testing.T) {
+	for _, suffix := range []string{"./", "sub/.."} {
+		t.Run(suffix, func(t *testing.T) {
+			dir := filepath.Join(t.TempDir(), "dir")
+			path := dir + string(os.PathSeparator) + filepath.FromSlash(suffix)
+			file := filepath.Join(dir, "child")
+			run := func(fsys FS) (bool, bool, error) {
+				require.NoError(t, os.MkdirAll(filepath.Join(dir, "sub"), 0755))
+				require.NoError(t, os.WriteFile(file, []byte("original"), 0600))
+				err := fsys.RemoveAll(path)
+				_, dirErr := os.Stat(dir)
+				_, fileErr := os.Stat(file)
+				return dirErr == nil, fileErr == nil, err
+			}
+			wantDir, wantFile, want := run(NewOSFS())
+			bfs := New(t.TempDir())
+			gotDir, gotFile, got := run(bfs)
+			require.Equal(t, want, got)
+			require.Equal(t, wantDir, gotDir)
+			require.Equal(t, wantFile, gotFile)
+			require.NoError(t, bfs.Rollback())
+			data, err := os.ReadFile(file)
+			require.NoError(t, err)
+			require.Equal(t, "original", string(data))
+			_, err = os.Stat(filepath.Join(dir, "sub"))
+			require.NoError(t, err)
+		})
 	}
-	want, wantDir, wantFile := run(NewOSFS())
-	bfs := New(t.TempDir())
-	got, gotDir, gotFile := run(bfs)
-	require.Equal(t, want, got)
-	require.Equal(t, wantDir, gotDir)
-	require.Equal(t, wantFile, gotFile)
-	require.NoError(t, bfs.Rollback())
-	data, err := os.ReadFile(file)
-	require.NoError(t, err)
-	require.Equal(t, "original", string(data))
 }
