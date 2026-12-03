@@ -17,6 +17,7 @@ import (
 // the same paths so the operation, filename and platform error can be compared.
 func TestBackupFSMatchesOSErrors(t *testing.T) {
 	dir := t.TempDir()
+	t.Chdir(dir)
 	file := filepath.Join(dir, "file")
 	missing := filepath.Join(dir, "missing")
 	link := filepath.Join(dir, "link")
@@ -49,6 +50,7 @@ func TestBackupFSMatchesOSErrors(t *testing.T) {
 		}},
 		{"Mkdir", func(f FS) error { return f.Mkdir(link, 0755) }},
 		{"MkdirAll file", func(f FS) error { return f.MkdirAll(file, 0755) }},
+		{"MkdirAll relative parent", func(f FS) error { return f.MkdirAll(filepath.FromSlash("file/../file"), 0755) }},
 		{"MkdirAll link", func(f FS) error { return f.MkdirAll(filepath.Join(link, "sub"), 0755) }},
 		{"Remove", func(f FS) error { return f.Remove(missing) }},
 		{"Rename", func(f FS) error { return f.Rename(missing, file) }},
