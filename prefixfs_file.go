@@ -26,53 +26,58 @@ func (pf *prefixFile) Name() string {
 	// hide the existence of the prefix
 	return pf.openPath
 }
+
+func (pf *prefixFile) visibleError(err error) error {
+	if err == nil {
+		return nil
+	}
+	return visiblePathError(err, pf.f.Name(), pf.openPath)
+}
+
+func (pf *prefixFile) countResult(n int, err error) (int, error) {
+	return n, pf.visibleError(err)
+}
+
 func (pf *prefixFile) Readdir(count int) ([]fs.FileInfo, error) {
-	return pf.f.Readdir(count)
+	infos, err := pf.f.Readdir(count)
+	return infos, pf.visibleError(err)
 }
 func (pf *prefixFile) Readdirnames(n int) ([]string, error) {
-	return pf.f.Readdirnames(n)
+	names, err := pf.f.Readdirnames(n)
+	return names, pf.visibleError(err)
 }
 func (pf *prefixFile) Stat() (fs.FileInfo, error) {
 	fi, err := pf.f.Stat()
 	if err != nil {
-		return nil, err
+		return nil, pf.visibleError(err)
 	}
 	return newPrefixFileInfo(fi, pf.absolutePath), nil
 }
 func (pf *prefixFile) Sync() error {
-	return pf.f.Sync()
+	return pf.visibleError(pf.f.Sync())
 }
 func (pf *prefixFile) Truncate(size int64) error {
-	return pf.f.Truncate(size)
+	return pf.visibleError(pf.f.Truncate(size))
 }
-func (pf *prefixFile) WriteString(s string) (ret int, err error) {
-	return pf.f.WriteString(s)
+func (pf *prefixFile) WriteString(s string) (int, error) {
+	return pf.countResult(pf.f.WriteString(s))
 }
-
 func (pf *prefixFile) Close() error {
-	err := pf.f.Close()
-	if err != nil {
-		return err
-	}
-	return nil
+	return pf.visibleError(pf.f.Close())
 }
-
-func (pf *prefixFile) Read(p []byte) (n int, err error) {
-	return pf.f.Read(p)
+func (pf *prefixFile) Read(p []byte) (int, error) {
+	return pf.countResult(pf.f.Read(p))
 }
-
-func (pf *prefixFile) ReadAt(p []byte, off int64) (n int, err error) {
-	return pf.f.ReadAt(p, off)
+func (pf *prefixFile) ReadAt(p []byte, off int64) (int, error) {
+	return pf.countResult(pf.f.ReadAt(p, off))
 }
-
 func (pf *prefixFile) Seek(offset int64, whence int) (int64, error) {
-	return pf.f.Seek(offset, whence)
+	n, err := pf.f.Seek(offset, whence)
+	return n, pf.visibleError(err)
 }
-
-func (pf *prefixFile) Write(p []byte) (n int, err error) {
-	return pf.f.Write(p)
+func (pf *prefixFile) Write(p []byte) (int, error) {
+	return pf.countResult(pf.f.Write(p))
 }
-
-func (pf *prefixFile) WriteAt(p []byte, off int64) (n int, err error) {
-	return pf.f.WriteAt(p, off)
+func (pf *prefixFile) WriteAt(p []byte, off int64) (int, error) {
+	return pf.countResult(pf.f.WriteAt(p, off))
 }

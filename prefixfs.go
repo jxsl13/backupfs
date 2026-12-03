@@ -33,8 +33,8 @@ func PrefixFSWithEnableSymlinkEscape(enable bool) PrefixFSOption {
 
 // NewPrefixFS creates a new file system abstraction that forces any path to be prepended with
 // the provided prefix.
-// the existence of the prefixPath existing is hidden away (errors might show full paths).
-// The prefixPath is seen as the root directory.
+// The prefix is the root for both absolute and relative names. Files and native
+// filesystem errors report names in this virtual filesystem.
 // The prefix path MUST NOT contain a Windows (OS) volume prefix like C:, D:, etc.
 // Wrap the base filesystem in a VolumeFS if you want to target a specific volume.
 func NewPrefixFS(fsys FS, prefixPath string, opts ...PrefixFSOption) (_ *PrefixFS, err error) {
@@ -50,9 +50,11 @@ func NewPrefixFS(fsys FS, prefixPath string, opts ...PrefixFSOption) (_ *PrefixF
 	// unwrap other PrefixFS - required in order to properly support Windows
 	// nested drive letters
 	if pfs, ok := fsys.(*PrefixFS); ok {
+		_, prefixPath, err = pfs.prefixPath(prefixPath)
+		if err != nil {
+			return nil, err
+		}
 		fsys = pfs.base
-		prefixPath = normalizeVolumePath(prefixPath)
-		prefixPath = filepath.Join(pfs.prefix, prefixPath)
 
 		// inherit options from unwrapped PrefixFS
 		options = pfs.opts
@@ -99,21 +101,44 @@ func normalizeVolumePath(p string) string {
 	return p
 }
 
-func (s *PrefixFS) prefixPath(name string) (absolute, prefixed string, err error) {
-
+// virtualAbs anchors unqualified names at the root of their virtual volume.
+func virtualAbs(name string) (string, error) {
 	if name == "" {
-		return "", "", fs.ErrNotExist
+		return "", fs.ErrNotExist
 	}
-	absolute, err = filepath.Abs(filepath.FromSlash(name))
+	name = filepath.FromSlash(name)
+	if filepath.IsAbs(name) {
+		return filepath.Clean(name), nil
+	}
+	volume := filepath.VolumeName(name)
+	return filepath.Abs(filepath.Join(volume+separator, name[len(volume):]))
+}
+
+func (s *PrefixFS) prefixPath(name string) (absolute, prefixed string, err error) {
+	absolute, err = virtualAbs(name)
 	if err != nil {
-		return "", "", fmt.Errorf("failed to make path absolute %s: %w", name, err)
+		return "", "", err
 	}
-	prefixed = normalizeVolumePath(absolute)
-	prefixed = filepath.Join(s.prefix, prefixed)
-	if !strings.HasPrefix(prefixed, s.prefix) {
-		return "", "", syscall.EPERM
+	return absolute, filepath.Join(s.prefix, normalizeVolumePath(absolute)), nil
+}
+
+// Translate a native error at the boundary that introduced the physical path.
+// Recursive operations can fail at a parent or a child of the requested name.
+func visiblePathError(err error, physical, name string) error {
+	pe, ok := err.(*fs.PathError)
+	if !ok {
+		return err
 	}
-	return absolute, prefixed, nil
+	if pe.Path != physical {
+		if child, err := filepath.Rel(physical, pe.Path); err == nil && filepath.IsLocal(child) {
+			name = filepath.Join(name, child)
+		} else if tail, err := filepath.Rel(pe.Path, physical); err == nil && filepath.IsLocal(tail) {
+			for range strings.SplitSeq(tail, separator) {
+				name = filepath.Dir(name)
+			}
+		}
+	}
+	return &fs.PathError{Op: pe.Op, Path: name, Err: fileErrorCause(pe.Err)}
 }
 
 // Create creates a file in the filesystem, returning the file and an
@@ -125,7 +150,7 @@ func (s *PrefixFS) Create(name string) (File, error) {
 	}
 	f, err := s.base.Create(prefixed)
 	if err != nil {
-		return nil, err
+		return nil, visiblePathError(err, prefixed, name)
 	}
 
 	return newPrefixFile(f, name, abs), nil
@@ -138,11 +163,7 @@ func (s *PrefixFS) Mkdir(name string, perm fs.FileMode) error {
 	if err != nil {
 		return &fs.PathError{Op: "mkdir", Path: name, Err: err}
 	}
-	err = s.base.Mkdir(prefixed, perm)
-	if err != nil {
-		return err
-	}
-	return nil
+	return visiblePathError(s.base.Mkdir(prefixed, perm), prefixed, name)
 }
 
 // MkdirAll creates a directory path and all parents that does not exist
@@ -153,11 +174,7 @@ func (s *PrefixFS) MkdirAll(name string, perm fs.FileMode) error {
 		return &fs.PathError{Op: "mkdir_all", Path: name, Err: err}
 	}
 
-	err = s.base.MkdirAll(prefixed, perm)
-	if err != nil {
-		return err
-	}
-	return nil
+	return visiblePathError(s.base.MkdirAll(prefixed, perm), prefixed, name)
 }
 
 // Open opens a file, returning it or an error, if any happens.
@@ -170,7 +187,7 @@ func (s *PrefixFS) Open(name string) (File, error) {
 
 	f, err := s.base.Open(prefixed)
 	if err != nil {
-		return nil, err
+		return nil, visiblePathError(err, prefixed, name)
 	}
 
 	return newPrefixFile(f, name, abs), nil
@@ -185,7 +202,7 @@ func (s *PrefixFS) OpenFile(name string, flag int, perm fs.FileMode) (File, erro
 
 	f, err := s.base.OpenFile(prefixed, flag, perm)
 	if err != nil {
-		return nil, err
+		return nil, visiblePathError(err, prefixed, name)
 	}
 
 	return newPrefixFile(f, name, abs), nil
@@ -194,22 +211,18 @@ func (s *PrefixFS) OpenFile(name string, flag int, perm fs.FileMode) (File, erro
 // Remove removes a file identified by name, returning an error, if any
 // happens.
 func (s *PrefixFS) Remove(name string) error {
-	_, prefixed, err := s.prefixPath(name)
+	abs, prefixed, err := s.prefixPath(name)
 	if err != nil {
 		return &fs.PathError{Op: "remove", Path: name, Err: err}
 	}
 
 	// Prevent removing the root directory of the PrefixFS
 	// This would make the filesystem inconsistent
-	if prefixed == s.prefix {
+	if filepath.Dir(abs) == abs {
 		return &fs.PathError{Op: "remove", Path: name, Err: syscall.EPERM}
 	}
 
-	err = s.base.Remove(prefixed)
-	if err != nil {
-		return err
-	}
-	return nil
+	return visiblePathError(s.base.Remove(prefixed), prefixed, name)
 }
 
 // RemoveAll removes a directory path and any children it contains. It
@@ -218,46 +231,39 @@ func (s *PrefixFS) RemoveAll(name string) error {
 	if name == "" {
 		return nil
 	}
-	_, prefixed, err := s.prefixPath(name)
+	abs, prefixed, err := s.prefixPath(name)
 	if err != nil {
 		return &fs.PathError{Op: "remove_all", Path: name, Err: err}
 	}
 
 	// Prevent removing the root directory of the PrefixFS
 	// This would make the filesystem inconsistent
-	if prefixed == s.prefix {
+	if filepath.Dir(abs) == abs {
 		return &fs.PathError{Op: "remove_all", Path: name, Err: syscall.EPERM}
 	}
 
-	err = s.base.RemoveAll(prefixed)
-	if err != nil {
-		return err
-	}
-	return nil
+	return visiblePathError(s.base.RemoveAll(prefixed), prefixed, name)
 }
 
 // Rename renames a file.
-func (s *PrefixFS) Rename(oldname, newname string) error {
-	_, oldpath, err := s.prefixPath(oldname)
-	if err != nil {
-		return &fs.PathError{Op: "rename", Path: oldname, Err: err}
-	}
-
-	// Prevent renaming the root directory of the PrefixFS
-	// This would make the filesystem inconsistent
-	if oldpath == s.prefix {
-		return &fs.PathError{Op: "rename", Path: oldname, Err: syscall.EPERM}
-	}
-
-	_, newpath, err := s.prefixPath(newname)
-	if err != nil {
-		return &fs.PathError{Op: "rename", Path: newname, Err: err}
-	}
-	err = s.base.Rename(oldpath, newpath)
+func (s *PrefixFS) Rename(oldname, newname string) (err error) {
+	defer func() {
+		if err != nil {
+			err = &os.LinkError{Op: "rename", Old: oldname, New: newname, Err: fileErrorCause(err)}
+		}
+	}()
+	oldAbs, oldpath, err := s.prefixPath(oldname)
 	if err != nil {
 		return err
 	}
-	return nil
+	newAbs, newpath, err := s.prefixPath(newname)
+	if err != nil {
+		return err
+	}
+	if filepath.Dir(oldAbs) == oldAbs || filepath.Dir(newAbs) == newAbs {
+		return syscall.EPERM
+	}
+	return s.base.Rename(oldpath, newpath)
 }
 
 // Stat returns a FileInfo describing the named file, or an error, if any
@@ -270,7 +276,7 @@ func (s *PrefixFS) Stat(name string) (fs.FileInfo, error) {
 
 	fi, err := s.base.Stat(prefixed)
 	if err != nil {
-		return nil, err
+		return nil, visiblePathError(err, prefixed, name)
 	}
 
 	return newPrefixFileInfo(fi, abs), nil
@@ -288,11 +294,7 @@ func (s *PrefixFS) Chmod(name string, mode fs.FileMode) error {
 		return err
 	}
 
-	err = s.base.Chmod(prefixed, mode)
-	if err != nil {
-		return err
-	}
-	return nil
+	return visiblePathError(s.base.Chmod(prefixed, mode), prefixed, name)
 }
 
 // Chown changes the uid and gid of the named file.
@@ -302,11 +304,7 @@ func (s *PrefixFS) Chown(name string, uid, gid int) error {
 		return &fs.PathError{Op: "chown", Path: name, Err: err}
 	}
 
-	err = s.base.Chown(prefixed, uid, gid)
-	if err != nil {
-		return err
-	}
-	return nil
+	return visiblePathError(s.base.Chown(prefixed, uid, gid), prefixed, name)
 }
 
 // Chtimes changes the access and modification times of the named file
@@ -315,11 +313,7 @@ func (s *PrefixFS) Chtimes(name string, atime, mtime time.Time) error {
 	if err != nil {
 		return &fs.PathError{Op: "chtimes", Path: name, Err: err}
 	}
-	err = s.base.Chtimes(prefixed, atime, mtime)
-	if err != nil {
-		return err
-	}
-	return nil
+	return visiblePathError(s.base.Chtimes(prefixed, atime, mtime), prefixed, name)
 }
 
 // Lstat will call Lstat if the filesystem itself is, or it delegates to, the os filesystem.
@@ -333,7 +327,7 @@ func (s *PrefixFS) Lstat(name string) (fs.FileInfo, error) {
 
 	fi, err := s.base.Lstat(prefixed)
 	if err != nil {
-		return nil, err
+		return nil, visiblePathError(err, prefixed, name)
 	}
 	return newPrefixFileInfo(fi, absolute), nil
 }
@@ -344,7 +338,7 @@ func (s *PrefixFS) Lstat(name string) (fs.FileInfo, error) {
 func (s *PrefixFS) Symlink(oldname, newname string) (err error) {
 	defer func() {
 		if err != nil {
-			err = &os.LinkError{Op: "symlink", Old: oldname, New: newname, Err: err}
+			err = &os.LinkError{Op: "symlink", Old: oldname, New: newname, Err: fileErrorCause(err)}
 		}
 	}()
 	// links may be relative paths
@@ -361,7 +355,7 @@ func (s *PrefixFS) Symlink(oldname, newname string) (err error) {
 			return err
 		}
 		return nil
-	} else if isAbs(oldname) {
+	} else if isAbs(oldname) || strings.HasPrefix(filepath.FromSlash(oldname), separator) {
 		_, oldPathPrefixed, err := s.prefixPath(oldname)
 		if err != nil {
 			return err
@@ -398,7 +392,7 @@ func (s *PrefixFS) Symlink(oldname, newname string) (err error) {
 func (s *PrefixFS) Readlink(name string) (_ string, err error) {
 	defer func() {
 		if err != nil {
-			err = &fs.PathError{Op: "readlink", Path: name, Err: err}
+			err = &fs.PathError{Op: "readlink", Path: name, Err: fileErrorCause(err)}
 		}
 	}()
 	_, prefixedNewPath, err := s.prefixPath(name)
@@ -416,7 +410,11 @@ func (s *PrefixFS) Readlink(name string) (_ string, err error) {
 		// in this case we return just what we got from the symlink
 		return cleanedOldname, nil
 	} else if isAbs(cleanedOldname) {
-		return reconstructVolume(cleanedOldname, s.prefix), nil
+		rel, err := filepath.Rel(s.prefix, cleanedOldname)
+		if err != nil || !filepath.IsLocal(rel) {
+			return "", fs.ErrNotExist
+		}
+		return virtualLinkPath(rel), nil
 	}
 
 	return cleanedOldname, nil
@@ -428,42 +426,26 @@ func (s *PrefixFS) Lchown(name string, uid, gid int) error {
 		return &fs.PathError{Op: "lchown", Path: name, Err: err}
 	}
 
-	err = s.base.Lchown(prefixed, uid, gid)
-	if err != nil {
-		return err
-	}
-	return nil
+	return visiblePathError(s.base.Lchown(prefixed, uid, gid), prefixed, name)
 }
 
-func reconstructVolume(absOldPath, prefix string) string {
-	// reconstruct drive letter if volumes are available
-	if filepath.VolumeName(absOldPath) == "" {
-		return strings.TrimPrefix(absOldPath, prefix)
+// Windows stores a virtual drive as the first directory below the prefix.
+func virtualLinkPath(rel string) string {
+	if rel == "." {
+		return separator
 	}
-
-	// windows handling
-	// we get a path like this /c/Users/name/...
-	volumePath := strings.TrimLeft(strings.TrimPrefix(absOldPath, prefix), separator)
-	// now we need to reconstruct the drive letter
-	parts := strings.SplitN(volumePath, separator, 2)
-	switch len(parts) {
-	case 0:
-		return ""
-	case 1:
-		// just a drive letter (root path)
-		return filepath.Clean(parts[0] + ":" + separator)
-	default:
-		// reconstruct drive letter with trailing path
-		return filepath.Clean(parts[0] + ":" + separator + parts[1])
+	if filepath.Separator == '\\' {
+		drive, rest, _ := strings.Cut(rel, separator)
+		return filepath.Join(drive+":"+separator, rest)
 	}
+	return separator + rel
 }
 
 // PrefixPath joins two paths together, making sure the resulting path is absolute
 // and normalized (volume names are converted to root relative paths).
 // On Windows the volume name is preserved, but the colon is removed.
 func PrefixPath(prefix, name string) (string, error) {
-	name = filepath.FromSlash(name)
-	absolute, err := filepath.Abs(filepath.FromSlash(name))
+	absolute, err := virtualAbs(name)
 	if err != nil {
 		return "", fmt.Errorf("failed to make path absolute %s: %w", name, err)
 	}
