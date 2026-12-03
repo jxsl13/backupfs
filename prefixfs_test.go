@@ -229,3 +229,12 @@ func TestPrefixFSVirtualRoot(t *testing.T) {
 		require.Equal(t, root, target)
 	})
 }
+
+func TestBackupFSUsesPrefixRootForRelativeNames(t *testing.T) {
+	_, base, _, bfs := NewTestBackupFS(t)
+	createFile(t, base, "/entry", "original")
+	createFile(t, bfs, "entry", "changed")
+	fileMustContainText(t, base, "/entry", "changed")
+	require.NoError(t, bfs.Rollback())
+	fileMustContainText(t, base, "/entry", "original")
+}
