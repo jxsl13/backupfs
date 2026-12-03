@@ -423,13 +423,13 @@ func (l *operationLookup) Readlink(name string) (string, error) {
 }
 
 func resolvePath(fsys FS, filePath string) (resolvedFilePath string, err error) {
-	result, err := resolvePathWithInfo(fsys, filePath, followFinalSymlink)
-	return result.name, err
+	name, _, err := resolvePathWithInfo(fsys, filePath, followFinalSymlink)
+	return name, err
 }
 
 func resolvePathWithFound(fsys FS, filePath string) (resolvedFilePath string, found bool, err error) {
-	result, err := resolvePathWithInfo(fsys, filePath, followFinalSymlink)
-	return result.name, result.info != nil, err
+	name, info, err := resolvePathWithInfo(fsys, filePath, followFinalSymlink)
+	return name, info != nil, err
 }
 
 type pathResolution uint8
@@ -440,51 +440,40 @@ const (
 	createDirectories
 )
 
-type resolvedPathInfo struct {
-	name string
-	info fs.FileInfo
-	// MkdirAll reports errors at the first non-directory parent. Snapshot that
-	// entry and let the underlying MkdirAll perform the operation on the full path.
-	blockingParent string
-}
-
 // resolvePathWithInfo restarts at each link target, which can itself contain links.
-func resolvePathWithInfo(fsys FS, filePath string, mode pathResolution) (result resolvedPathInfo, err error) {
+func resolvePathWithInfo(fsys FS, filePath string, mode pathResolution) (string, fs.FileInfo, error) {
 	if filePath == "" {
-		return resolvedPathInfo{}, errors.New("empty file path")
+		return "", nil, errors.New("empty file path")
 	}
 	resolved, err := absoluteLookupPath(filepath.FromSlash(filePath))
 	if err != nil {
-		return resolvedPathInfo{}, err
+		return "", nil, err
 	}
 
+	var info fs.FileInfo
 	for links := 0; links <= 255; links++ {
 		var next string
 		_, err = IterateDirTree(resolved, func(path string) (bool, error) {
 			var err error
-			result.info, err = fsys.Lstat(path)
+			info, err = fsys.Lstat(path)
 			if isNotFoundError(err) {
 				if hasParentComponent(strings.TrimPrefix(resolved, path)) {
 					return false, err
 				}
-				result.info = nil
+				info = nil
 				return false, nil
 			}
 			if err != nil {
 				return false, err
 			}
-			if mode == createDirectories && path != resolved && !result.info.IsDir() && result.info.Mode()&fs.ModeSymlink == 0 {
-				result.blockingParent = path
-				return false, nil
-			}
-			if result.info.Mode()&fs.ModeSymlink == 0 || (mode != followFinalSymlink && path == resolved) {
+			if info.Mode()&fs.ModeSymlink == 0 || (mode != followFinalSymlink && path == resolved) {
 				return true, nil
 			}
 			// MkdirAll can create missing directories below an existing link target,
 			// but it cannot create the missing target of a dangling parent link.
 			if mode == createDirectories {
 				if dir, err := fsys.Stat(path); err != nil || !dir.IsDir() {
-					result.blockingParent = path
+					info = nil
 					return false, nil
 				}
 			}
@@ -499,15 +488,14 @@ func resolvePathWithInfo(fsys FS, filePath string, mode pathResolution) (result 
 			return false, err
 		})
 		if err != nil {
-			return resolvedPathInfo{}, err
+			return "", nil, err
 		}
 		if next == "" {
-			result.name = filepath.Clean(resolved)
-			return result, nil
+			return filepath.Clean(resolved), info, nil
 		}
 		resolved = next
 	}
-	return resolvedPathInfo{}, errors.New("too many symbolic links")
+	return "", nil, errors.New("too many symbolic links")
 }
 
 // On Unix the kernel traverses each component before processing "..".

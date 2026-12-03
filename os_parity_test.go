@@ -24,38 +24,46 @@ func TestBackupFSMatchesOSErrors(t *testing.T) {
 	require.NoError(t, os.Mkdir(filepath.Join(dir, "sub"), 0755))
 	bfs := New(t.TempDir())
 
-	for name, call := range map[string]func(FS) error{
-		"Stat":     func(f FS) error { _, err := f.Stat(missing); return err },
-		"Lstat":    func(f FS) error { _, err := f.Lstat(missing); return err },
-		"Readlink": func(f FS) error { _, err := f.Readlink(file); return err },
-		"Open":     func(f FS) error { _, err := f.Open(missing); return err },
-		"Create":   func(f FS) error { _, err := f.Create(dir); return err },
-		"OpenFile": func(f FS) error {
+	for _, tc := range []struct {
+		name string
+		call func(FS) error
+	}{
+		{"Stat", func(f FS) error { _, err := f.Stat(missing); return err }},
+		{"Lstat", func(f FS) error { _, err := f.Lstat(missing); return err }},
+		{"Readlink", func(f FS) error { _, err := f.Readlink(file); return err }},
+		{"Open", func(f FS) error { _, err := f.Open(missing); return err }},
+		{"Create", func(f FS) error { _, err := f.Create(dir); return err }},
+		{"Create empty", func(f FS) error { _, err := f.Create(""); return err }},
+		{"MkdirAll empty", func(f FS) error { return f.MkdirAll("", 0755) }},
+		{"Remove empty", func(f FS) error { return f.Remove("") }},
+		{"Rename empty", func(f FS) error { return f.Rename(file, "") }},
+		{"Lchown empty", func(f FS) error { return f.Lchown("", -1, -1) }},
+		{"OpenFile", func(f FS) error {
 			_, err := f.OpenFile(link, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
 			return err
-		},
-		"Create below file": func(f FS) error {
+		}},
+		{"Create below file", func(f FS) error {
 			_, err := f.Create(filepath.Join(file, "child"))
 			return err
-		},
-		"Mkdir":         func(f FS) error { return f.Mkdir(link, 0755) },
-		"MkdirAll file": func(f FS) error { return f.MkdirAll(file, 0755) },
-		"MkdirAll link": func(f FS) error { return f.MkdirAll(filepath.Join(link, "sub"), 0755) },
-		"Remove":        func(f FS) error { return f.Remove(missing) },
-		"Rename":        func(f FS) error { return f.Rename(missing, file) },
-		"Rename parent": func(f FS) error {
+		}},
+		{"Mkdir", func(f FS) error { return f.Mkdir(link, 0755) }},
+		{"MkdirAll file", func(f FS) error { return f.MkdirAll(file, 0755) }},
+		{"MkdirAll link", func(f FS) error { return f.MkdirAll(filepath.Join(link, "sub"), 0755) }},
+		{"Remove", func(f FS) error { return f.Remove(missing) }},
+		{"Rename", func(f FS) error { return f.Rename(missing, file) }},
+		{"Rename parent", func(f FS) error {
 			return f.Rename(filepath.Join(dir, "sub")+string(os.PathSeparator)+"..", filepath.Join(dir, "destination"))
-		},
-		"Symlink":       func(f FS) error { return f.Symlink("another", link) },
-		"Chmod":         func(f FS) error { return f.Chmod(missing, 0600) },
-		"Chown":         func(f FS) error { return f.Chown(missing, -1, -1) },
-		"Lchown":        func(f FS) error { return f.Lchown(missing, -1, -1) },
-		"Chtimes":       func(f FS) error { return f.Chtimes(missing, time.Now(), time.Now()) },
+		}},
+		{"Symlink", func(f FS) error { return f.Symlink("another", link) }},
+		{"Chmod", func(f FS) error { return f.Chmod(missing, 0600) }},
+		{"Chown", func(f FS) error { return f.Chown(missing, -1, -1) }},
+		{"Lchown", func(f FS) error { return f.Lchown(missing, -1, -1) }},
+		{"Chtimes", func(f FS) error { return f.Chtimes(missing, time.Now(), time.Now()) }},
 	} {
-		t.Run(name, func(t *testing.T) {
-			want := call(NewOSFS())
+		t.Run(tc.name, func(t *testing.T) {
+			want := tc.call(NewOSFS())
 			require.Error(t, want)
-			got := call(bfs)
+			got := tc.call(bfs)
 			require.Error(t, got)
 			var errno syscall.Errno
 			if errors.As(want, &errno) {

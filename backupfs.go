@@ -205,16 +205,16 @@ func (fsys *BackupFS) ForceBackup(name string) (err error) {
 	defer fsys.mu.Unlock()
 
 	lookup := newOperationLookup(fsys.base)
-	resolved, err := resolvePathWithInfo(lookup, name, followFinalSymlink)
+	resolved, info, err := resolvePathWithInfo(lookup, name, followFinalSymlink)
 	if err != nil {
 		return err
 	}
 
-	err = fsys.tryRemoveBackup(resolved.name)
+	err = fsys.tryRemoveBackup(resolved)
 	if err != nil {
 		return err
 	}
-	err = fsys.tryBackup(lookup, resolved.name, resolved.info)
+	err = fsys.tryBackup(lookup, resolved, info)
 	if err != nil {
 		return err
 	}
@@ -397,7 +397,7 @@ func (fsys *BackupFS) remove(lookup FS, name string, resolvedInfo ...fs.FileInfo
 		}
 	}
 
-	err = fsys.tryBackup(lookup, resolvedName, resolvedInfo...)
+	err = fsys.tryBackup(lookup, filepath.Clean(resolvedName), resolvedInfo...)
 	if err != nil {
 		return err
 	}
@@ -507,17 +507,18 @@ func (fsys *BackupFS) Rename(oldname, newname string) (err error) {
 	defer fsys.mu.Unlock()
 
 	lookup := newOperationLookup(fsys.base)
-	resolvedOldname, err := realParentPath(lookup, oldname)
+	oldPath, err := realParentPath(lookup, oldname)
 	if err != nil {
 		return err
 	}
-	resolvedNewname, err := realParentPath(lookup, newname)
+	newPath, err := realParentPath(lookup, newname)
 	if err != nil {
 		return err
 	}
 	rename := func() error {
-		return lookup.Rename(operationPath(resolvedOldname, oldname), operationPath(resolvedNewname, newname))
+		return lookup.Rename(operationPath(oldPath, oldname), operationPath(newPath, newname))
 	}
+	resolvedOldname, resolvedNewname := filepath.Clean(oldPath), filepath.Clean(newPath)
 	if resolvedOldname == resolvedNewname {
 		return rename()
 	}
@@ -690,7 +691,7 @@ func (fsys *BackupFS) Lchown(name string, uid, gid int) (err error) {
 
 	//TODO: check if the owner stays equal and then backup the file if the owner changes
 	// at this point we do modify the owner -> require backup
-	err = fsys.tryBackup(lookup, resolvedName)
+	err = fsys.tryBackup(lookup, filepath.Clean(resolvedName))
 	if err != nil {
 		return err
 	}
@@ -924,6 +925,10 @@ func realParentPath(fsys FS, name string) (resolvedName string, err error) {
 	if err != nil {
 		return "", err
 	}
+	if base == ".." {
+		// Native entry operations distinguish "dir/.." from its canonical name.
+		return parent + separator + base, nil
+	}
 	return filepath.Join(parent, base), nil
 }
 
@@ -1034,15 +1039,11 @@ func (fsys *BackupFS) tryRemoveBackup(resolvedName string) (err error) {
 }
 
 func (fsys *BackupFS) resolveAndBackup(lookup FS, name string, mode pathResolution) (string, error) {
-	resolved, err := resolvePathWithInfo(lookup, name, mode)
+	resolved, info, err := resolvePathWithInfo(lookup, name, mode)
 	if err != nil {
 		return "", err
 	}
-	snapshot := resolved.name
-	if resolved.blockingParent != "" {
-		snapshot = resolved.blockingParent
-	}
-	return resolved.name, fsys.tryBackup(lookup, snapshot, resolved.info)
+	return resolved, fsys.tryBackup(lookup, resolved, info)
 }
 
 func (fsys *BackupFS) tryBackup(lookup FS, resolvedName string, knownInfo ...fs.FileInfo) (err error) {
@@ -1112,6 +1113,11 @@ func (fsys *BackupFS) backupDirs(lookup FS, resolvedDirPath string) (err error) 
 				return false, err
 			}
 			if exists {
+				if !info.IsDir() {
+					// The requested child is unreachable. The base operation reports
+					// the native error for this parent.
+					return false, nil
+				}
 				if err := copyDir(fsys.backup, path, info); err != nil {
 					return false, err
 				}
