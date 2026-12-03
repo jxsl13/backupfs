@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strings"
 	"sync"
 	"time"
 )
@@ -471,29 +472,71 @@ func (fsys *BackupFS) Rename(oldname, newname string) (err error) {
 	fsys.mu.Lock()
 	defer fsys.mu.Unlock()
 
-	resolvedOldname, sourceInfo, err := resolvePathWithInfo(fsys, oldname)
+	resolvedOldname, err := fsys.realParentPath(oldname)
 	if err != nil {
 		return err
 	}
-
-	resolvedNewname, targetInfo, err := resolvePathWithInfo(fsys, newname)
+	resolvedNewname, err := fsys.realParentPath(newname)
 	if err != nil {
 		return err
 	}
+	if resolvedOldname == resolvedNewname {
+		return fsys.base.Rename(resolvedOldname, resolvedNewname)
+	}
 
-	err = fsys.tryBackup(resolvedNewname, targetInfo)
+	sourceInfo, err := fsys.base.Lstat(resolvedOldname)
 	if err != nil {
 		return err
 	}
+	if err := fsys.tryBackup(resolvedOldname, sourceInfo); err != nil {
+		return err
+	}
+	if sourceInfo.IsDir() {
+		return fsys.renameDir(resolvedOldname, resolvedNewname, sourceInfo)
+	}
+	if err := fsys.tryBackup(resolvedNewname); err != nil {
+		return err
+	}
+	return fsys.base.Rename(resolvedOldname, resolvedNewname)
+}
 
-	err = fsys.tryBackup(resolvedOldname, sourceInfo)
+func (fsys *BackupFS) renameDir(oldDir, newDir string, sourceInfo fs.FileInfo) error {
+	targetInfo, _, err := lexists(fsys.base, newDir)
 	if err != nil {
 		return err
 	}
+	if err := fsys.tryBackup(newDir, targetInfo); err != nil {
+		return err
+	}
 
-	err = fsys.base.Rename(resolvedOldname, resolvedNewname)
+	targetIsDir := targetInfo != nil && targetInfo.IsDir()
+	var newPaths []string
+	err = walk(fsys.base, oldDir, sourceInfo, func(path string, info fs.FileInfo, err error) error {
+		if err != nil || path == oldDir {
+			return err
+		}
+		if !fsys.alreadySeen(path) {
+			if err := fsys.tryBackup(path, info); err != nil {
+				return err
+			}
+		}
+
+		target := filepath.Join(newDir, strings.TrimPrefix(path, oldDir))
+		if targetIsDir {
+			return fsys.tryBackup(target)
+		}
+		// Record new children only after the rename succeeds.
+		newPaths = append(newPaths, target)
+		return nil
+	})
 	if err != nil {
 		return err
+	}
+	if err := fsys.base.Rename(oldDir, newDir); err != nil {
+		return err
+	}
+	for _, path := range newPaths {
+		fsys.setInfoIfNotAlreadySeen(path, nil)
 	}
 	return nil
 }
@@ -887,6 +930,9 @@ func (fsys *BackupFS) realPath(name string) (resolvedName string, err error) {
 // in order not to backup the same files twice, in case they are toched through the symlink or through the
 // original path.
 func (fsys *BackupFS) realParentPath(name string) (resolvedName string, err error) {
+	if name == "" {
+		return "", errors.New("empty file path")
+	}
 	cpath := filepath.Clean(name)
 	parent, err := resolvePath(fsys, filepath.Dir(cpath))
 	if err != nil {

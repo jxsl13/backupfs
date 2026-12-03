@@ -526,12 +526,16 @@ func TestBackupFS_Rename(t *testing.T) {
 	err := base.MkdirAll(oldDirName, 0755)
 	require.NoError(err)
 	mustExist(t, base, oldDirName)
+	createFile(t, base, filepath.Join(oldDirName, "sub", "file"), "original")
 
 	baseFSState := createFSState(t, base, "/")
 	backupFSState := createFSState(t, backup, "/")
 
+	counting := &lstatCountingFS{FS: base, calls: make(map[string]int)}
+	backupFS.base = counting
 	err = backupFS.Rename(oldDirName, newDirName)
 	require.NoError(err)
+	require.Zero(counting.calls[testutils.AbsFilePath(t, filepath.Join(newDirName, "sub", "file"))])
 
 	mustNotExist(t, backupFS, oldDirName)
 	mustExist(t, backupFS, newDirName)
@@ -560,6 +564,21 @@ func TestBackupFS_Rename(t *testing.T) {
 	// compare initial state to state after rollback
 	mustEqualFSState(t, baseFSState, base, "/")
 	mustEqualFSState(t, backupFSState, backup, "/")
+}
+
+func TestBackupFS_RenameSymlink(t *testing.T) {
+	_, base, _, backupFS := NewTestBackupFS(t)
+	createSymlink(t, base, "a", "/rn/src")
+	createSymlink(t, base, "b", "/rn/dst")
+	createFile(t, base, "/rn/file", "original")
+	before := createFSState(t, base, "/rn")
+
+	require.NoError(t, backupFS.Rename("/rn/src", "/rn/dst"))
+	mustNotExist(t, base, "/rn/src")
+	symlinkMustExistWithTragetPath(t, base, "/rn/dst", "a")
+	require.NoError(t, backupFS.Rename("/rn/dst", "/rn/file"))
+	require.NoError(t, backupFS.Rollback())
+	mustEqualFSState(t, before, base, "/rn")
 }
 
 func TestBackupFS_RenameOverwriteRollback(t *testing.T) {
