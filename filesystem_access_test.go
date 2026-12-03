@@ -153,7 +153,9 @@ func TestHiddenFSRemoveAllSkipsHiddenSubtree(t *testing.T) {
 	require.NoError(t, err)
 
 	require.NoError(t, fsys.RemoveAll(root))
-	require.Equal(t, 1, counted.takeCounts()["Open"], "only enumerate the visible root")
+	calls := counted.takeCounts()
+	require.Equal(t, 1, calls["Open"]+calls["OpenFile"], "only enumerate the visible root")
+	require.Equal(t, 2, calls["Lstat"], "only inspect the root and its visible file")
 	fileMustContainText(t, base, kept, "keep")
 	mustNotExist(t, base, visible)
 }
@@ -198,6 +200,20 @@ func TestMkdirAllExistingDirectorySkipsBackup(t *testing.T) {
 	fsys := NewBackupFS(base, backup)
 	require.NoError(t, fsys.MkdirAll(dir, 0755))
 	require.Empty(t, counted.takeCounts())
+
+	t.Run("file", func(t *testing.T) {
+		name := filepath.Join(dir, "file")
+		createFile(t, base, name, "keep")
+		require.Error(t, fsys.MkdirAll(name, 0755))
+		require.Empty(t, counted.takeCounts())
+		fileMustContainText(t, base, name, "keep")
+	})
+	t.Run("link to directory", func(t *testing.T) {
+		link := dir + "-link"
+		require.NoError(t, base.Symlink(filepath.Base(dir), link))
+		require.NoError(t, fsys.MkdirAll(link, 0755))
+		require.Empty(t, counted.takeCounts())
+	})
 }
 
 func TestRollbackPreservesUntrackedChild(t *testing.T) {
