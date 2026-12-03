@@ -315,7 +315,8 @@ func (fsys *BackupFS) OpenFile(name string, flag int, perm fs.FileMode) (_ File,
 
 	// write operations require path resolution due to
 	// potentially required backups
-	resolvedName, err := fsys.resolveAndBackup(name, flag&(os.O_CREATE|os.O_EXCL) != os.O_CREATE|os.O_EXCL)
+	const exclusiveCreate = os.O_CREATE | os.O_EXCL
+	resolvedName, err := fsys.resolveAndBackup(name, flag&exclusiveCreate != exclusiveCreate)
 	if err != nil {
 		return nil, err
 	}
@@ -782,28 +783,31 @@ func removeRollbackPaths(fsys FS, paths []string, description string) (multiErr 
 
 func (fsys *BackupFS) prepareRestoreDir(path string) (fs.FileInfo, error) {
 	mode := fsys.baseInfos[path].Mode() & chmodBits
-	current, exists, err := lexists(fsys.base, path)
+	// MkdirAll also succeeds for a symlink to a directory. Check the entry itself.
+	mkdirErr := fsys.base.MkdirAll(path, mode|0700)
+	current, err := fsys.base.Lstat(path)
 	if err != nil {
-		return nil, err
+		return nil, errors.Join(mkdirErr, err)
 	}
-	if exists && current.IsDir() {
-		// Undo restrictive permission changes before restoring children.
-		if missing := mode & 0700 &^ current.Mode(); missing != 0 {
-			if err := fsys.base.Chmod(path, current.Mode()&chmodBits|missing); err != nil {
-				return nil, err
-			}
-		}
-		return current, nil
-	}
-	if exists {
+	if !current.IsDir() {
 		if err := fsys.base.Remove(path); err != nil {
 			return nil, err
 		}
+		if err := fsys.base.MkdirAll(path, mode|0700); err != nil {
+			return nil, err
+		}
+		return fsys.base.Lstat(path)
 	}
-	if err := fsys.base.MkdirAll(path, mode|0700); err != nil {
-		return nil, err
+	if mkdirErr != nil {
+		return nil, mkdirErr
 	}
-	return fsys.base.Lstat(path)
+	// Undo restrictive permission changes before restoring children.
+	if missing := mode & 0700 &^ current.Mode(); missing != 0 {
+		if err := fsys.base.Chmod(path, current.Mode()&chmodBits|missing); err != nil {
+			return nil, err
+		}
+	}
+	return current, nil
 }
 
 func (fsys *BackupFS) tryRestoreSymlinkPaths(restoreSymlinkPaths []string) (multiErr error) {
