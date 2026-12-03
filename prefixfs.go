@@ -35,8 +35,7 @@ func PrefixFSWithEnableSymlinkEscape(enable bool) PrefixFSOption {
 // the provided prefix.
 // The prefix is the root for both absolute and relative names. Files and native
 // filesystem errors report names in this virtual filesystem.
-// The prefix path MUST NOT contain a Windows (OS) volume prefix like C:, D:, etc.
-// Wrap the base filesystem in a VolumeFS if you want to target a specific volume.
+// On Windows, drive and UNC paths map to directories within the prefix.
 func NewPrefixFS(fsys FS, prefixPath string, opts ...PrefixFSOption) (_ *PrefixFS, err error) {
 	defer func() {
 		if err != nil {
@@ -50,7 +49,7 @@ func NewPrefixFS(fsys FS, prefixPath string, opts ...PrefixFSOption) (_ *PrefixF
 	// unwrap other PrefixFS - required in order to properly support Windows
 	// nested drive letters
 	if pfs, ok := fsys.(*PrefixFS); ok {
-		_, prefixPath, err = pfs.checkedPath(prefixPath, true)
+		_, _, prefixPath, err = pfs.resolveOperand(prefixPath, true)
 		if err != nil {
 			return nil, err
 		}
@@ -103,24 +102,41 @@ func (s *PrefixFS) prefixPath(name string) (absolute, prefixed string, err error
 // checkedPath verifies the links that the base operation will follow. Operations
 // on a directory entry (including Remove and Readlink) keep the last link itself.
 func (s *PrefixFS) checkedPath(name string, followFinal bool) (absolute, physical string, err error) {
+	absolute, physical, _, err = s.resolveOperand(name, followFinal)
+	return absolute, physical, err
+}
+
+// Keep the native operand for system calls and the resolved directory for
+// mounting a nested filesystem or protecting the virtual root.
+func (s *PrefixFS) resolveOperand(name string, followFinal bool) (absolute, physical, resolved string, err error) {
 	absolute, physical, err = s.prefixPath(name)
 	if err != nil {
-		return "", "", err
+		return "", "", "", err
 	}
 	physical, err = s.nativeOperand(name, physical)
 	if err != nil {
-		return "", "", err
+		return "", "", "", err
+	}
+	if s.opts.EnableSymlinkEscape {
+		return absolute, physical, physical, nil
 	}
 	pending, err := s.linkBelowRoot(physical)
 	if err != nil {
-		return "", "", err
+		return "", "", "", err
 	}
-	if !s.opts.EnableSymlinkEscape {
-		if _, err := s.resolveBackingPath(pending, followFinal); err != nil {
-			return "", "", err
-		}
+	resolved, err = s.resolveBackingPath(pending, followFinal)
+	return absolute, physical, resolved, err
+}
+
+func (s *PrefixFS) removablePath(name string) (string, error) {
+	absolute, physical, resolved, err := s.resolveOperand(name, false)
+	if err != nil {
+		return "", err
 	}
-	return absolute, physical, nil
+	if resolved == s.prefix || filepath.Dir(absolute) == absolute {
+		return "", syscall.EPERM
+	}
+	return physical, nil
 }
 
 func (s *PrefixFS) resolveBackingPath(pending string, followFinal bool) (string, error) {
@@ -288,15 +304,9 @@ func (s *PrefixFS) OpenFile(name string, flag int, perm fs.FileMode) (File, erro
 // Remove removes a file identified by name, returning an error, if any
 // happens.
 func (s *PrefixFS) Remove(name string) error {
-	abs, prefixed, err := s.checkedPath(name, false)
+	prefixed, err := s.removablePath(name)
 	if err != nil {
 		return &fs.PathError{Op: "remove", Path: name, Err: err}
-	}
-
-	// Prevent removing the root directory of the PrefixFS
-	// This would make the filesystem inconsistent
-	if filepath.Dir(abs) == abs {
-		return &fs.PathError{Op: "remove", Path: name, Err: syscall.EPERM}
 	}
 
 	return visiblePathError(s.base.Remove(prefixed), prefixed, name)
@@ -308,15 +318,9 @@ func (s *PrefixFS) RemoveAll(name string) error {
 	if name == "" {
 		return nil
 	}
-	abs, prefixed, err := s.checkedPath(name, false)
+	prefixed, err := s.removablePath(name)
 	if err != nil {
 		return &fs.PathError{Op: "remove_all", Path: name, Err: err}
-	}
-
-	// Prevent removing the root directory of the PrefixFS
-	// This would make the filesystem inconsistent
-	if filepath.Dir(abs) == abs {
-		return &fs.PathError{Op: "remove_all", Path: name, Err: syscall.EPERM}
 	}
 
 	return visiblePathError(s.base.RemoveAll(prefixed), prefixed, name)
@@ -329,16 +333,13 @@ func (s *PrefixFS) Rename(oldname, newname string) (err error) {
 			err = &os.LinkError{Op: "rename", Old: oldname, New: newname, Err: fileErrorCause(err)}
 		}
 	}()
-	oldAbs, oldpath, err := s.checkedPath(oldname, false)
+	oldpath, err := s.removablePath(oldname)
 	if err != nil {
 		return err
 	}
-	newAbs, newpath, err := s.checkedPath(newname, false)
+	newpath, err := s.removablePath(newname)
 	if err != nil {
 		return err
-	}
-	if filepath.Dir(oldAbs) == oldAbs || filepath.Dir(newAbs) == newAbs {
-		return syscall.EPERM
 	}
 	return s.base.Rename(oldpath, newpath)
 }
@@ -409,9 +410,7 @@ func (s *PrefixFS) Lstat(name string) (fs.FileInfo, error) {
 	return newPrefixFileInfo(fi, absolute), nil
 }
 
-// Symlink changes the access and modification times of the named file
-// On Windows root relative symlinks ( \\User\\abs\\...) will be converted to relative (..\\abc\\... ) symlinks.
-
+// Symlink creates a link in the virtual filesystem.
 func (s *PrefixFS) Symlink(oldname, newname string) (err error) {
 	defer func() {
 		if err != nil {

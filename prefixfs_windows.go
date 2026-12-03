@@ -23,13 +23,13 @@ func driveLetter(s string) bool {
 	return len(s) == 1 && (s[0] >= 'A' && s[0] <= 'Z' || s[0] >= 'a' && s[0] <= 'z')
 }
 
-// Keep the existing drive and UNC layouts. Escape a one-letter server so it
-// cannot alias a drive, and double a literal leading '@' to make this reversible.
+// Drives and ordinary UNC shares retain their on-disk layout. Prefix an '@'
+// when a server would collide with a drive or with an already escaped server.
 func normalizeVolumePath(path string) string {
 	volume := filepath.VolumeName(path)
 	if serverShare, unc := strings.CutPrefix(volume, `\\`); unc {
 		server, share, _ := strings.Cut(serverShare, separator)
-		if driveLetter(server) || strings.HasPrefix(server, "@") {
+		if driveLetter(strings.TrimLeft(server, "@")) {
 			server = "@" + server
 		}
 		return filepath.Join(server, share, path[len(volume):])
@@ -45,7 +45,10 @@ func virtualLinkPath(rel string) (string, error) {
 	if tail == "" {
 		return "", fs.ErrNotExist
 	}
-	return `\\` + strings.TrimPrefix(volume, "@") + separator + tail, nil
+	if driveLetter(strings.TrimLeft(volume, "@")) {
+		volume = strings.TrimPrefix(volume, "@")
+	}
+	return `\\` + volume + separator + tail, nil
 }
 
 func (s *PrefixFS) nativeOperand(_ string, physical string) (string, error) {

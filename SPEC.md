@@ -9,7 +9,7 @@ Go lib. Stacked filesystem layers give backup-on-write + rollback. App modify fi
 ## §C — constraints
 
 - C1 Go `1.21`+ (go.mod). Test matrix `stable` + `oldstable`.
-- C2 Cross-OS: linux, darwin, windows. Same behavior all three. Platform split files (`*_unix.go`, `*_windows.go`).
+- C2 Cross-OS: linux, darwin, windows. The virtual root is shared, with native path and file semantics per target. Platform split files (`*_unix.go`, `*_windows.go`).
 - C3 Deps minimal: only `testify` (test). No runtime deps.
 - C4 Windows symlink need Developer Mode or SeCreateSymbolicLink policy.
 - C5 Windows: no `:` in backup paths → volume `C:` mapped to `\C\` (normalizeVolumePath).
