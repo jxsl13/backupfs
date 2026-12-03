@@ -192,6 +192,29 @@ func (s *HiddenFS) RemoveAll(name string) error {
 		return &os.PathError{Op: "remove_all", Path: name, Err: ErrHiddenNotExist}
 	}
 
+	if removeAllNeedsOriginalPath(name) {
+		// Delegate only after checking the resolved subtree for hidden entries.
+		root, err := resolvePath(s.base, name)
+		if err != nil {
+			return err
+		}
+		hidden, err := s.isHidden(root)
+		if err != nil {
+			return err
+		}
+		if hidden {
+			return &os.PathError{Op: "remove_all", Path: name, Err: ErrHiddenNotExist}
+		}
+		protected, err := s.isParentOfHidden(root)
+		if err != nil {
+			return err
+		}
+		if !protected {
+			return s.base.RemoveAll(name)
+		}
+		name = root
+	}
+
 	fi, err := s.Lstat(name)
 	if err != nil {
 		return &os.PathError{Op: "remove_all", Path: name, Err: err}

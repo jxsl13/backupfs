@@ -407,9 +407,15 @@ func (fsys *BackupFS) remove(lookup FS, name string, resolvedInfo ...fs.FileInfo
 	return nil
 }
 
+// A terminal ".." or "./" can make os.RemoveAll remove some entries and
+// still return an error. Cleaning the operand can also change which entries survive.
+func removeAllNeedsOriginalPath(name string) bool {
+	base := filepath.Base(name)
+	return base == ".." || (base == "." && name != "" && os.IsPathSeparator(name[len(name)-1]))
+}
+
 // RemoveAll removes a directory path and any children it contains. It
 // does not fail if the path does not exist (return nil).
-// not supported
 func (fsys *BackupFS) RemoveAll(name string) (err error) {
 	if name == "" {
 		return nil
@@ -417,17 +423,37 @@ func (fsys *BackupFS) RemoveAll(name string) (err error) {
 	if name == "." || (len(name) >= 2 && name[len(name)-1] == '.' && os.IsPathSeparator(name[len(name)-2])) {
 		return &os.PathError{Op: "RemoveAll", Path: name, Err: syscall.EINVAL}
 	}
+	fsys.mu.Lock()
+	defer fsys.mu.Unlock()
+	lookup := newOperationLookup(fsys.base)
+
+	if removeAllNeedsOriginalPath(name) {
+		// Snapshot the reachable subtree before delegating the original operand.
+		root, info, err := resolvePathWithInfo(lookup, name, followFinalSymlink)
+		if err != nil {
+			return err
+		}
+		if info != nil {
+			err = walk(lookup, root, info, func(path string, info fs.FileInfo, err error) error {
+				if err != nil {
+					return err
+				}
+				return fsys.tryBackup(lookup, path, info)
+			})
+			if err != nil {
+				return err
+			}
+		}
+		return fsys.base.RemoveAll(name)
+	}
 	defer func() {
 		if err != nil {
 			err = &os.PathError{Op: "remove_all", Path: name, Err: fileErrorCause(err)}
 		}
 	}()
-	fsys.mu.Lock()
-	defer fsys.mu.Unlock()
 
 	// we do not want to resolve the final symlink part of the path in order to actually
 	// interact with the symlink, in this case remove it instead of the file that it points to.
-	lookup := newOperationLookup(fsys.base)
 	resolvedName, err := realParentPath(lookup, name)
 	if err != nil {
 		return err
