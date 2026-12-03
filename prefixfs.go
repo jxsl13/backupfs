@@ -54,6 +54,12 @@ func NewPrefixFS(fsys FS, prefixPath string, opts ...PrefixFSOption) (_ *PrefixF
 			return nil, err
 		}
 		fsys = pfs.base
+		if pfs.opts.EnableSymlinkEscape && hasParentComponent(prefixPath) {
+			prefixPath, err = resolvePath(fsys, prefixPath)
+			if err != nil {
+				return nil, err
+			}
+		}
 
 		// inherit options from unwrapped PrefixFS
 		options = pfs.opts

@@ -3,6 +3,7 @@
 package backupfs
 
 import (
+	"errors"
 	"io/fs"
 	"path/filepath"
 	"strings"
@@ -26,13 +27,10 @@ func virtualLinkPath(rel string) (string, error) {
 
 // The kernel must see trailing slashes and traverse each directory before "..".
 // Clamp a parent step at the virtual root, including one reached via a symlink.
-func (s *PrefixFS) nativeOperand(name, physical string) (string, error) {
+func (s *PrefixFS) nativeOperand(name, _ string) (string, error) {
 	rel := strings.TrimLeft(name, "/")
 	if rel == "" {
 		return s.prefix, nil
-	}
-	if s.opts.EnableSymlinkEscape && hasParentComponent(rel) {
-		return operationPath(physical, name), nil
 	}
 	rel, err := s.clampParents("", rel)
 	if err != nil {
@@ -62,7 +60,9 @@ func (s *PrefixFS) clampParents(dir, rel string) (string, error) {
 	for component := range strings.SplitSeq(rel, "/") {
 		if component == ".." {
 			parent, err := s.resolveBackingPath(dir+path.String(), true)
-			if err != nil {
+			// With external links enabled, leave traversal beyond the mount
+			// to the base filesystem. An ordinary parent at the root still clamps.
+			if err != nil && !(s.opts.EnableSymlinkEscape && errors.Is(err, fs.ErrNotExist)) {
 				return "", err
 			}
 			if parent == s.prefix {

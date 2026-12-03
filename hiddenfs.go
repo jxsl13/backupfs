@@ -5,26 +5,10 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
-	"runtime"
 	"sort"
 	"strings"
 	"time"
 )
-
-// foldPath lowercases a path on filesystems that are case-insensitive by
-// default (Windows, macOS) so that hidden-path containment checks cannot be
-// bypassed with a differently-cased path. On case-sensitive systems (Linux)
-// the path is returned unchanged. Folding can only widen what is treated as
-// hidden, which is the safe failure direction for backup-location protection.
-// (§B B4)
-func foldPath(p string) string {
-	switch runtime.GOOS {
-	case "windows", "darwin":
-		return strings.ToLower(p)
-	default:
-		return p
-	}
-}
 
 var (
 	// assert interfaces implemented
