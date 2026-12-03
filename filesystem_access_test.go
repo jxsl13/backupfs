@@ -111,6 +111,18 @@ func TestFilesystemAccesses(t *testing.T) {
 	mustEqualFSState(t, backupState, backup, "/")
 }
 
+func TestRenameDirLooksUpSymlinkOnce(t *testing.T) {
+	_, base, backup, _ := NewTestBackupFS(t)
+	dir := testutils.AbsFilePath(t, "/tree")
+	link := filepath.Join(dir, "link")
+	require.NoError(t, base.Mkdir(dir, 0755))
+	require.NoError(t, base.Symlink("target", link))
+	counted := &lstatCountingFS{FS: base, calls: make(map[string]int)}
+
+	require.NoError(t, NewBackupFS(counted, backup).Rename(dir, dir+"-moved"))
+	require.Equal(t, 1, counted.calls[link])
+}
+
 func TestRenameRechecksSymlinkParent(t *testing.T) {
 	_, base, backup, _ := NewTestBackupFS(t)
 	counted := newCountingFS(base)
