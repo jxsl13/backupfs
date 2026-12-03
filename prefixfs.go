@@ -87,33 +87,6 @@ type PrefixFS struct {
 	opts   prefixFSOptions
 }
 
-// c:\\test -> \\c\\test
-func normalizeVolumePath(p string) string {
-	volume := filepath.VolumeName(p)
-	if volume != "" {
-		// interesting for windows, as this backup mechanism does not exactly work
-		// with prefixed directories otherwise. A colon is not allowed inisde of the file path.
-		// prefix path with volume letter but without the :
-		volumeName := strings.TrimRight(volume, ":")
-		nameWithoutVolume := p[len(volume):]
-		return filepath.Join(separator+strings.ToUpper(volumeName), nameWithoutVolume)
-	}
-	return p
-}
-
-// virtualAbs anchors unqualified names at the root of their virtual volume.
-func virtualAbs(name string) (string, error) {
-	if name == "" {
-		return "", fs.ErrNotExist
-	}
-	name = filepath.FromSlash(name)
-	if filepath.IsAbs(name) {
-		return filepath.Clean(name), nil
-	}
-	volume := filepath.VolumeName(name)
-	return filepath.Abs(filepath.Join(volume+separator, name[len(volume):]))
-}
-
 // Abs returns an absolute name in the virtual filesystem.
 func (s *PrefixFS) Abs(name string) (string, error) {
 	return virtualAbs(name)
@@ -134,47 +107,53 @@ func (s *PrefixFS) checkedPath(name string, followFinal bool) (absolute, physica
 	if err != nil {
 		return "", "", err
 	}
-	pending, err := filepath.Rel(s.prefix, physical)
-	if err != nil || !filepath.IsLocal(pending) {
-		return "", "", fs.ErrNotExist
+	physical, err = s.nativeOperand(name, physical)
+	if err != nil {
+		return "", "", err
 	}
-	if s.opts.EnableSymlinkEscape {
-		return absolute, physical, nil
+	pending, err := s.linkBelowRoot(physical)
+	if err != nil {
+		return "", "", err
 	}
+	if !s.opts.EnableSymlinkEscape {
+		if _, err := s.resolveBackingPath(pending, followFinal); err != nil {
+			return "", "", err
+		}
+	}
+	return absolute, physical, nil
+}
+
+func (s *PrefixFS) resolveBackingPath(pending string, followFinal bool) (string, error) {
 	dir := s.prefix
 	links := 0
 	for pending != "" {
-		var part string
-		part, pending, _ = strings.Cut(pending, separator)
+		part, tail, separated := strings.Cut(pending, separator)
+		pending = tail
 		switch part {
 		case "", ".":
 			continue
 		case "..":
 			if dir == s.prefix {
-				return "", "", fs.ErrNotExist
+				return "", fs.ErrNotExist
 			}
 			dir = filepath.Dir(dir)
 			continue
 		}
-		if pending == "" && !followFinal {
-			break
+		if !separated && !followFinal {
+			return filepath.Join(dir, part), nil
 		}
 		path := filepath.Join(dir, part)
 		info, err := s.base.Lstat(path)
 		if isNotFoundError(err) {
-			// Leave creation and the native missing-path error to the operation.
-			// A dangling link cannot supply a directory for subsequent "..".
-			if strings.Contains(pending, "..") {
-				for component := range strings.SplitSeq(pending, separator) {
-					if component == ".." {
-						return "", "", fileErrorCause(err)
-					}
-				}
+			// MkdirAll can create missing prefixes before traversing "..".
+			if !strings.Contains(pending, "..") {
+				return filepath.Join(path, pending), nil
 			}
-			break
+			dir = path
+			continue
 		}
 		if err != nil {
-			return "", "", fileErrorCause(err)
+			return "", fileErrorCause(err)
 		}
 		if info.Mode()&fs.ModeSymlink == 0 {
 			dir = path
@@ -182,28 +161,28 @@ func (s *PrefixFS) checkedPath(name string, followFinal bool) (absolute, physica
 		}
 		links++
 		if links > 255 {
-			return "", "", errTooManyLinks
+			return "", errTooManyLinks
 		}
 		target, err := s.base.Readlink(path)
 		if err != nil {
-			return "", "", fileErrorCause(err)
+			return "", fileErrorCause(err)
 		}
 		target = filepath.FromSlash(target)
 		if filepath.IsAbs(target) {
 			target, err = s.linkBelowRoot(target)
 			if err != nil {
-				return "", "", err
+				return "", err
 			}
 			dir = s.prefix
 		} else if filepath.VolumeName(target) != "" || strings.HasPrefix(target, separator) {
-			return "", "", fs.ErrNotExist
+			return "", fs.ErrNotExist
 		}
 		if pending != "" {
 			target += separator + pending
 		}
 		pending = target
 	}
-	return absolute, physical, nil
+	return dir, nil
 }
 
 // Strip only a complete backing root. Keep internal ".." components so link
@@ -448,16 +427,7 @@ func (s *PrefixFS) Symlink(oldname, newname string) (err error) {
 	if s.opts.EnableSymlinkEscape || oldname == "" {
 		return s.base.Symlink(oldname, newPathPrefixed)
 	}
-	if isAbs(oldname) || strings.HasPrefix(filepath.FromSlash(oldname), separator) {
-		_, target, err := s.prefixPath(oldname)
-		if err != nil {
-			return err
-		}
-		return s.base.Symlink(target, newPathPrefixed)
-	}
-
-	dir := filepath.Dir(newAbs)
-	target, err := filepath.Rel(dir, filepath.Join(dir, oldname))
+	target, err := s.symlinkTarget(oldname, newAbs, newPathPrefixed)
 	if err != nil {
 		return err
 	}
@@ -489,11 +459,10 @@ func (s *PrefixFS) Readlink(name string) (_ string, err error) {
 		if err != nil {
 			return "", err
 		}
-		rel = filepath.Clean(rel)
 		if !filepath.IsLocal(rel) {
 			return "", fs.ErrNotExist
 		}
-		return virtualLinkPath(rel), nil
+		return virtualLinkPath(rel)
 	}
 	if filepath.VolumeName(target) != "" || strings.HasPrefix(target, separator) {
 		return "", fs.ErrNotExist
@@ -512,18 +481,6 @@ func (s *PrefixFS) Lchown(name string, uid, gid int) error {
 	}
 
 	return visiblePathError(s.base.Lchown(prefixed, uid, gid), prefixed, name)
-}
-
-// Windows stores a virtual drive as the first directory below the prefix.
-func virtualLinkPath(rel string) string {
-	if rel == "." {
-		return separator
-	}
-	if filepath.Separator == '\\' {
-		drive, rest, _ := strings.Cut(rel, separator)
-		return filepath.Join(drive+":"+separator, rest)
-	}
-	return separator + rel
 }
 
 // PrefixPath joins two paths together, making sure the resulting path is absolute

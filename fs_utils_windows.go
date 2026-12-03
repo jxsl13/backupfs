@@ -3,6 +3,7 @@ package backupfs
 import (
 	"errors"
 	"io/fs"
+	"iter"
 	"syscall"
 )
 
@@ -29,4 +30,24 @@ func ignorableChownError(err error) error {
 
 func ignorableChtimesError(err error) error {
 	return err
+}
+
+// Windows resolves parent components lexically before directory creation.
+func directoriesBeforeDotDot(string) iter.Seq[string] {
+	return func(func(string) bool) {}
+}
+
+func retryReadOnlyDir(fsys FS, path string, info fs.FileInfo, err error) error {
+	// Windows denies removal of a directory with the read-only attribute.
+	if !errors.Is(err, fs.ErrPermission) || !info.IsDir() || info.Mode()&0200 != 0 {
+		return err
+	}
+	mode := info.Mode().Perm()
+	if err := fsys.Chmod(path, mode|0200); err != nil {
+		return err
+	}
+	if err := fsys.Remove(path); err != nil && !isNotFoundError(err) {
+		return errors.Join(err, fsys.Chmod(path, mode))
+	}
+	return nil
 }

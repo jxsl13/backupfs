@@ -8,7 +8,6 @@ import (
 	"log"
 	"os"
 	"path/filepath"
-	"runtime"
 	"sort"
 	"strings"
 	"sync"
@@ -865,18 +864,7 @@ func removeRollbackPath(fsys FS, path string) error {
 	if !exists {
 		return nil
 	}
-	// Windows denies removal of a directory with the read-only attribute.
-	if runtime.GOOS != "windows" || !errors.Is(err, fs.ErrPermission) || !info.IsDir() || info.Mode()&0200 != 0 {
-		return err
-	}
-	mode := info.Mode().Perm()
-	if err := fsys.Chmod(path, mode|0200); err != nil {
-		return err
-	}
-	if err := fsys.Remove(path); err != nil && !isNotFoundError(err) {
-		return errors.Join(err, fsys.Chmod(path, mode))
-	}
-	return nil
+	return retryReadOnlyDir(fsys, path, info, err)
 }
 
 func (fsys *BackupFS) prepareRestoreDir(path string) (fs.FileInfo, error) {

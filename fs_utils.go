@@ -5,11 +5,8 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
-	"iter"
 	"os"
 	"path/filepath"
-	"runtime"
-	"strings"
 	"syscall"
 )
 
@@ -515,23 +512,6 @@ func resolvePathWithInfo(fsys FS, filePath string, mode pathResolution) (string,
 		resolved = next
 	}
 	return "", nil, errTooManyLinks
-}
-
-// On Unix, each ".." is reached through the preceding directory. Windows
-// resolves these components lexically for ordinary Win32 paths.
-func directoriesBeforeDotDot(name string) iter.Seq[string] {
-	return func(yield func(string) bool) {
-		if runtime.GOOS == "windows" || !strings.Contains(name, "..") {
-			return
-		}
-		start := 0
-		for component := range strings.SplitSeq(name, "/") {
-			if component == ".." && !yield(name[:max(0, start-1)]) {
-				return
-			}
-			start += len(component) + 1
-		}
-	}
 }
 
 func hasParentComponent(name string) bool {
