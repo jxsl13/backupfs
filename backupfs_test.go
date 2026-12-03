@@ -52,7 +52,7 @@ func TestBackupFS_Create(t *testing.T) {
 	fileMustContainText(t, backup, filePath, fileContent)
 
 	var (
-		newFilePath = "/test/02/test_02.txt"
+		newFilePath = "/test/02/café"
 	)
 
 	createFile(t, backupFS, newFilePath, fileContent)
