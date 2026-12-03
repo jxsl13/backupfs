@@ -170,6 +170,36 @@ func TestMkdirAllBelowMissingParent(t *testing.T) {
 	mustNotExist(t, base, root)
 }
 
+func TestStatRegularFileAccesses(t *testing.T) {
+	counted := newCountingFS(NewOSFS())
+	base, err := NewPrefixFS(counted, t.TempDir())
+	require.NoError(t, err)
+	name := filepath.Join("one", "two", "file")
+	createFile(t, base, name, "data")
+	counted.takeCounts()
+
+	want, err := base.Lstat(name)
+	require.NoError(t, err)
+	budget := counted.takeCounts()
+	got, err := base.Stat(name)
+	require.NoError(t, err)
+	require.Equal(t, want.Size(), got.Size())
+	require.Equal(t, budget, counted.takeCounts())
+}
+
+func TestMkdirAllExistingDirectorySkipsBackup(t *testing.T) {
+	_, base, _, _ := NewTestBackupFS(t)
+	counted := newCountingFS(NewOSFS())
+	backup, err := NewPrefixFS(counted, t.TempDir())
+	require.NoError(t, err)
+	dir := testutils.AbsFilePath(t, "/one/two")
+	require.NoError(t, base.MkdirAll(dir, 0700))
+
+	fsys := NewBackupFS(base, backup)
+	require.NoError(t, fsys.MkdirAll(dir, 0755))
+	require.Empty(t, counted.takeCounts())
+}
+
 func TestRollbackPreservesUntrackedChild(t *testing.T) {
 	_, base, _, fsys := NewTestBackupFS(t)
 	dir := testutils.AbsFilePath(t, "/new")

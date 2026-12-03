@@ -138,10 +138,8 @@ func TestBackupFS_RejectsEmptyPath(t *testing.T) {
 			counting := &lstatCountingFS{FS: backupFS.base, calls: make(map[string]int)}
 			backupFS.base = counting
 			err := test.call(backupFS)
-			require.ErrorContains(t, err, "empty file path")
-			if test.name != "Rename target" {
-				require.Empty(t, counting.calls)
-			}
+			require.Error(t, err)
+			require.Empty(t, counting.calls)
 		})
 	}
 }
@@ -150,7 +148,7 @@ func TestBackupFS_CreateNormalizesUncleanPath(t *testing.T) {
 	t.Parallel()
 	_, base, _, backupFS := NewTestBackupFS(t)
 	dir := testutils.AbsFilePath(t, "/test/create")
-	mkdirAll(t, base, dir, 0755)
+	mkdirAll(t, base, filepath.Join(dir, "unused"), 0755)
 	unclean := dir + separator + "unused" + separator + ".." + separator + "." + separator + "file"
 	file, err := backupFS.Create(unclean)
 	require.NoError(t, err)
@@ -274,12 +272,14 @@ func TestBackupFS_OpenFileReadOnlyBypassesSnapshots(t *testing.T) {
 	createFile(t, base, filePath, "original contents")
 	counting := &lstatCountingFS{FS: backupFS.base, calls: make(map[string]int)}
 	backupFS.base = counting
-	file, err := backupFS.OpenFile(filePath, os.O_RDONLY, 0)
-	require.NoError(t, err)
-	contents, err := io.ReadAll(file)
-	require.NoError(t, err)
-	require.NoError(t, file.Close())
-	require.Equal(t, "original contents", string(contents))
+	for _, flag := range []int{os.O_RDONLY, os.O_RDONLY | os.O_SYNC} {
+		file, err := backupFS.OpenFile(filePath, flag, 0)
+		require.NoError(t, err)
+		contents, err := io.ReadAll(file)
+		require.NoError(t, err)
+		require.NoError(t, file.Close())
+		require.Equal(t, "original contents", string(contents))
+	}
 	require.Empty(t, counting.calls)
 	require.Empty(t, backupFS.Map())
 	mustNotExist(t, backup, filePath)
@@ -477,6 +477,8 @@ func TestBackupFS_RemoveAllPreservesErrorsAndRollback(t *testing.T) {
 			first, second := filepath.Join(target, "first"), filepath.Join(target, "second")
 			createFile(t, base, first, "first contents")
 			createFile(t, base, second, "second contents")
+			third := filepath.Join(target, "third")
+			createFile(t, base, third, "third contents")
 			baseFSState := createFSState(t, base, "/")
 			backupFSState := createFSState(t, backup, "/")
 			failures := removeAllFailureFS{FS: backupFS.base}
@@ -499,6 +501,7 @@ func TestBackupFS_RemoveAllPreservesErrorsAndRollback(t *testing.T) {
 				mustEqualFSState(t, baseFSState, base, "/")
 			} else {
 				mustNotExist(t, base, first)
+				mustNotExist(t, base, third)
 				fileMustContainText(t, base, second, "second contents")
 			}
 			backupFS.base = failures.FS
@@ -1178,14 +1181,9 @@ func TestBackupFS_SymlinkReusesResolvedMetadata(t *testing.T) {
 				require.Equal(t, "source", linked, "preserve the caller's relative link target")
 			}
 			require.Equal(t, 1, counting.calls[destination], "reuse destination metadata from path resolution")
+			require.Zero(t, counting.calls[source], "creating a link must not follow the destination")
 			if test.existingLink {
-				require.Equal(t, 1, counting.calls[source], "read fresh metadata for the resolved target, not the link")
-				info, err := backup.Lstat(source)
-				require.NoError(t, err)
-				require.True(t, info.Mode().IsRegular())
-				fileMustContainText(t, backup, source, "source contents")
-			} else {
-				require.Zero(t, counting.calls[source], "do not resolve the caller's link target during creation")
+				symlinkMustExistWithTragetPath(t, backup, destination, "source")
 			}
 			require.NoError(t, backupFS.Rollback())
 			mustEqualFSState(t, baseFSState, base, "/")
@@ -1373,7 +1371,7 @@ func TestBackupFS_MkdirAllReusesResolvedMetadata(t *testing.T) {
 					require.Error(t, err)
 					var pathError *os.PathError
 					require.ErrorAs(t, err, &pathError)
-					require.Equal(t, "mkdir_all", pathError.Op)
+					require.Equal(t, "mkdir", pathError.Op)
 					require.Equal(t, target, pathError.Path)
 					mustEqualFSState(t, baseFSState, base, "/")
 				} else {

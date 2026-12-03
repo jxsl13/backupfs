@@ -5,26 +5,10 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
-	"runtime"
 	"sort"
 	"strings"
 	"time"
 )
-
-// foldPath lowercases a path on filesystems that are case-insensitive by
-// default (Windows, macOS) so that hidden-path containment checks cannot be
-// bypassed with a differently-cased path. On case-sensitive systems (Linux)
-// the path is returned unchanged. Folding can only widen what is treated as
-// hidden, which is the safe failure direction for backup-location protection.
-// (§B B4)
-func foldPath(p string) string {
-	switch runtime.GOOS {
-	case "windows", "darwin":
-		return strings.ToLower(p)
-	default:
-		return p
-	}
-}
 
 var (
 	// assert interfaces implemented
@@ -53,7 +37,7 @@ func NewHiddenFS(base FS, hiddenPaths ...string) (_ *HiddenFS, err error) {
 	// we want absolute paths in here
 	normalizedHiddenPaths := make([]string, 0, len(hiddenPaths))
 	for _, p := range hiddenPaths {
-		normalizedPath, err := filepath.Abs(filepath.FromSlash(p))
+		normalizedPath, err := fsAbs(base, p)
 		if err != nil {
 			return nil, fmt.Errorf("failed to normalize hidden path %q: %w", p, err)
 		}
@@ -84,12 +68,25 @@ type HiddenFS struct {
 	hiddenPaths []string
 }
 
-func (fs *HiddenFS) isHidden(name string) (bool, error) {
-	return isHidden(name, fs.hiddenPaths)
+// Abs returns an absolute name in the underlying filesystem.
+func (s *HiddenFS) Abs(name string) (string, error) {
+	return fsAbs(s.base, name)
 }
 
-func (fs *HiddenFS) isParentOfHidden(name string) (bool, error) {
-	return isParentOfHiddenDir(name, fs.hiddenPaths)
+func (s *HiddenFS) isHidden(name string) (bool, error) {
+	absolute, err := s.Abs(name)
+	if err != nil {
+		return false, err
+	}
+	return isHidden(absolute, s.hiddenPaths)
+}
+
+func (s *HiddenFS) isParentOfHidden(name string) (bool, error) {
+	absolute, err := s.Abs(name)
+	if err != nil {
+		return false, err
+	}
+	return isParentOfHiddenDir(absolute, s.hiddenPaths)
 }
 
 // Create creates a file in the filesystem, returning the file and an
@@ -142,7 +139,11 @@ func (s *HiddenFS) Open(name string) (File, error) {
 
 // OpenFile opens a file using the given flags and the given mode.
 func (s *HiddenFS) OpenFile(name string, flag int, perm fs.FileMode) (File, error) {
-	hidden, err := s.isHidden(name)
+	absolute, err := s.Abs(name)
+	if err != nil {
+		return nil, &os.PathError{Op: "open", Path: name, Err: err}
+	}
+	hidden, err := isHidden(absolute, s.hiddenPaths)
 	if err != nil {
 		return nil, &os.PathError{Op: "open", Path: name, Err: wrapErrHiddenCheckFailed(err)}
 	}
@@ -159,7 +160,7 @@ func (s *HiddenFS) OpenFile(name string, flag int, perm fs.FileMode) (File, erro
 		return nil, err
 	}
 
-	return newHiddenFile(f, name, s.hiddenPaths), nil
+	return newHiddenFile(f, absolute, s.hiddenPaths), nil
 }
 
 // Remove removes a file identified by name, returning an error, if any
@@ -190,6 +191,29 @@ func (s *HiddenFS) RemoveAll(name string) error {
 	}
 	if hidden {
 		return &os.PathError{Op: "remove_all", Path: name, Err: ErrHiddenNotExist}
+	}
+
+	if removeAllNeedsOriginalPath(name) {
+		// Delegate only after checking the resolved subtree for hidden entries.
+		root, err := resolvePath(s.base, name)
+		if err != nil {
+			return err
+		}
+		hidden, err := s.isHidden(root)
+		if err != nil {
+			return err
+		}
+		if hidden {
+			return &os.PathError{Op: "remove_all", Path: name, Err: ErrHiddenNotExist}
+		}
+		protected, err := s.isParentOfHidden(root)
+		if err != nil {
+			return err
+		}
+		if !protected {
+			return s.base.RemoveAll(name)
+		}
+		name = root
 	}
 
 	fi, err := s.Lstat(name)

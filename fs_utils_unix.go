@@ -5,6 +5,8 @@ package backupfs
 
 import (
 	"io/fs"
+	"iter"
+	"strings"
 	"syscall"
 )
 
@@ -32,5 +34,25 @@ func ignorableChownError(err error) error {
 }
 
 func ignorableChtimesError(err error) error {
+	return err
+}
+
+// On Unix, each ".." is reached through the preceding directory.
+func directoriesBeforeDotDot(name string) iter.Seq[string] {
+	return func(yield func(string) bool) {
+		if !strings.Contains(name, "..") {
+			return
+		}
+		start := 0
+		for component := range strings.SplitSeq(name, "/") {
+			if component == ".." && !yield(name[:max(0, start-1)]) {
+				return
+			}
+			start += len(component) + 1
+		}
+	}
+}
+
+func retryReadOnlyDir(_ FS, _ string, _ fs.FileInfo, err error) error {
 	return err
 }

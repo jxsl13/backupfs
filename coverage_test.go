@@ -200,12 +200,15 @@ func TestBackupFS_ReadOnlyDelegates(t *testing.T) {
 	require.NoError(t, err)
 	require.False(t, fi.IsDir())
 
-	// Stat error path reports op=stat
+	// Stat preserves the operation reported by the base filesystem.
 	_, err = backupFS.Stat("/ro/missing.txt")
 	require.Error(t, err)
 	var pe *os.PathError
 	require.ErrorAs(t, err, &pe)
-	require.Equal(t, "stat", pe.Op)
+	_, nativeErr := base.Stat("/ro/missing.txt")
+	var nativePathErr *os.PathError
+	require.ErrorAs(t, nativeErr, &nativePathErr)
+	require.Equal(t, nativePathErr.Op, pe.Op)
 
 	pointsTo, err := backupFS.Readlink(symlinkPath)
 	require.NoError(t, err)
@@ -436,14 +439,6 @@ func TestHiddenFS_MetadataOps(t *testing.T) {
 // renamed. (V2)
 func TestPrefixFS_RootProtection(t *testing.T) {
 	t.Parallel()
-
-	// On windows "/" does not resolve to the prefix root (the volume mapping
-	// turns it into <prefix>\<volume>), so the root-protection guard does not
-	// apply and "/" simply addresses a non-existent in-prefix path. This test
-	// asserts the unix semantics where "/" IS the prefix root.
-	if runtime.GOOS == "windows" {
-		t.Skip("\"/\" does not address the prefix root on windows")
-	}
 
 	osFS := NewOSFS()
 	tmp, err := TempDir(osFS, t.TempDir())

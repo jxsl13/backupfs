@@ -9,7 +9,7 @@ Go lib. Stacked filesystem layers give backup-on-write + rollback. App modify fi
 ## §C — constraints
 
 - C1 Go `1.21`+ (go.mod). Test matrix `stable` + `oldstable`.
-- C2 Cross-OS: linux, darwin, windows. Same behavior all three. Platform split files (`*_unix.go`, `*_windows.go`).
+- C2 Cross-OS: linux, darwin, windows. The virtual root is shared, with native path and file semantics per target. Platform split files (`*_unix.go`, `*_windows.go`).
 - C3 Deps minimal: only `testify` (test). No runtime deps.
 - C4 Windows symlink need Developer Mode or SeCreateSymbolicLink policy.
 - C5 Windows: no `:` in backup paths → volume `C:` mapped to `\C\` (normalizeVolumePath).
@@ -32,20 +32,20 @@ Go lib. Stacked filesystem layers give backup-on-write + rollback. App modify fi
 
 ## §V — invariants
 
-- V1 PrefixFS: no escape prefix. Any path resolved abs+joined under prefix; if not HasPrefix(prefix) → `syscall.EPERM`. (prefixfs.go:110) Confirmed by FuzzPrefixFS.
+- V1 PrefixFS resolves relative names from the virtual root and exposes virtual names in file handles and native filesystem errors. By default, links followed by an operation must stay within the configured subtree. See TestPrefixFSVirtualRoot.
 - V2 PrefixFS: cannot Remove/RemoveAll/Rename the prefix root itself → `EPERM`. (prefixfs.go:201,222,242)
 - V3 BackupFS: file backed up at most once. First modify backs up original state; later modifies skip (alreadySeen). (backupfs.go:1108 backupRequired)
 - V4 BackupFS: file absent in base at modify time recorded as `nil` info; Rollback removes it (not restore). (backupfs.go:672,1120)
-- V5 BackupFS: Rollback restores order = remove-base → restore dirs → files → symlinks; backup deletion order = symlink → file → dir (dir last so empty). (backupfs.go:711-754)
-- V6 BackupFS: Rollback resets baseInfos to empty after run. (backupfs.go:764) Repeated Rollback = no-op.
-- V7 BackupFS: Rollback failure wraps `ErrRollbackFailed` via errors.Join; continues best-effort, reports all errs. (backupfs.go:650)
+- V5 Rollback prepares original directories, removes tracked additions, restores files and symlinks, then restores directory metadata from children to parents. It cleans up backup symlinks, files and directories in that order.
+- V6 Successful rollback clears the journal. A second rollback is a no-op.
+- V7 Restoration failures wrap `ErrRollbackFailed` and retain the snapshots and journal for retry. If an original directory cannot be prepared, rollback stops before changing its children.
 - V8 HiddenFS: hidden paths invisible + unmodifiable from base; ops on hidden path error, listings exclude them. Prevents backup recursion. Confirmed by `FuzzHiddenFS_Create`, `FuzzHiddenFS_RemoveAll`.
 - V9 Cross-OS Chown/Chtimes: errors that are "not implemented on this OS" ignorable (windows `EWINDOWS`); uid/gid = -1 on windows. (fs_utils_windows.go)
 - V10 Sort: ByMost = descending path-separator count, ByLeast = ascending. Drives nesting order in rollback. (sort.go) Confirmed by FuzzSort*.
 - V11 ? Symlink escape: default EnableSymlinkEscape=false → abs symlink targets rewritten to stay inside prefix; relative links resolved + kept relative; escape attempt errors. (prefixfs.go:338) `?` confirm exact policy.
 - V12 ? Readlink never returns root-relative (`\C\..`) paths — abs or relative only; volume reconstructed on windows. (prefixfs.go:391,432)
 - V13 BackupFS JSON: Map round-trips via Marshal/UnmarshalJSON; baseInfos serializable incl uid/gid sys (unix). (backupfs_json*.go) `?` confirm windows nil-sys round-trip.
-- V14 BackupFS errors: PathError.Op equals the actual operation name (Chtimes reports "chtimes", not "chown"). (backupfs.go Chtimes) ← B2
+- V14 Standard filesystem operations on an OS-backed BackupFS follow the host Go `os` semantics for paths, file handles and native errors. Snapshot failures can also prevent a write. Covered by the differential tests in os_parity_test.go.
 - V15 BackupFS Lchown operates on the symlink itself: final path component NOT resolved through the link, and backup is taken of that same link (realParentPath, not realPath). (backupfs.go Lchown) ← B1
 - V16 hiddenFile Readdir/Readdirnames exclude hidden entries for ANY count value (positive and non-positive); hiding uses the full joined path, never the bare basename. (hiddenfs_file.go) ← B3
 - V17 Hidden-path protection is case-insensitive on case-insensitive filesystems (Windows, macOS): a differently-cased path cannot bypass hiding to read/modify/remove the backup location. Folding only widens hiding (safe direction). (hiddenfs.go foldPath) ← B4. Confirmed by FuzzHiddenFS_Create seed `/vAr/`.
@@ -63,7 +63,7 @@ T5|x|test hiddenfs isInHiddenPath/dirContains edge cases incl rel-path fallback|
 T6|x|test backupfs_ready_only.go Stat/Readlink|I.backup
 T7|x|test fs_utils restore/copy paths via nested RemoveAll + modtime rollback|V5,V9
 T8|x|test prefixfs symlink escape policy both option values|V11,V12
-T9|~|Rollback repeated no-op done (V6); explicit ErrRollbackFailed injection still TODO|V6,V7
+T9|x|Repeated rollback is a no-op after success. A simulated backup read failure preserves the snapshot for retry.|V6,V7
 T10|x|fix bugs found → B1,B2,B3,B4,B5 fixed + recorded; V14-V18 added|§B
 T11|x|CI: golangci-lint + gofmt job (.golangci.yml)|C1
 T12|x|CI: build matrix GOOS=linux,darwin,windows × amd64,arm64|C2

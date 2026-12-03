@@ -172,3 +172,76 @@ func TestPrefixFS_RemoveAllSymlinksBehavior(t *testing.T) {
 		})
 	}
 }
+
+func TestPrefixFSVirtualRoot(t *testing.T) {
+	fsys, err := NewPrefixFS(NewOSFS(), t.TempDir())
+	require.NoError(t, err)
+	require.NoError(t, fsys.MkdirAll(separator, 0755))
+	root, err := filepath.Abs(separator)
+	require.NoError(t, err)
+	t.Run("relative paths", func(t *testing.T) {
+		f, err := fsys.Create("entry")
+		require.NoError(t, err)
+		require.NoError(t, f.Close())
+		_, err = fsys.Stat(filepath.Join(root, "entry"))
+		require.NoError(t, err)
+		_, err = fsys.Stat(filepath.FromSlash("../entry"))
+		require.NoError(t, err)
+	})
+	t.Run("lookup error", func(t *testing.T) {
+		_, err := fsys.Open("missing")
+		var pe *os.PathError
+		require.ErrorAs(t, err, &pe)
+		require.Equal(t, "missing", pe.Path)
+		require.True(t, os.IsNotExist(err))
+	})
+	t.Run("failing parent", func(t *testing.T) {
+		f, err := fsys.Create(filepath.Join(root, "file"))
+		require.NoError(t, err)
+		require.NoError(t, f.Close())
+		err = fsys.MkdirAll(filepath.Join(root, "file", "child"), 0755)
+		var pe *os.PathError
+		require.ErrorAs(t, err, &pe)
+		require.Equal(t, filepath.Join(root, "file"), pe.Path)
+	})
+	t.Run("rename error", func(t *testing.T) {
+		err := fsys.Rename("missing", "new")
+		var le *os.LinkError
+		require.ErrorAs(t, err, &le)
+		require.Equal(t, "missing", le.Old)
+		require.Equal(t, "new", le.New)
+		require.True(t, os.IsNotExist(err))
+	})
+	t.Run("closed file", func(t *testing.T) {
+		f, err := fsys.Open(root)
+		require.NoError(t, err)
+		require.NoError(t, f.Close())
+		_, err = f.Stat()
+		var pe *os.PathError
+		require.ErrorAs(t, err, &pe)
+		require.Equal(t, root, pe.Path)
+	})
+	t.Run("link to root", func(t *testing.T) {
+		link := filepath.Join(root, "root-link")
+		require.NoError(t, fsys.Symlink(root, link))
+		target, err := fsys.Readlink(link)
+		require.NoError(t, err)
+		require.Equal(t, root, target)
+	})
+}
+
+func TestBackupFSUsesPrefixRootForRelativeNames(t *testing.T) {
+	_, base, _, bfs := NewTestBackupFS(t)
+	createFile(t, base, "/entry", "original")
+	createFile(t, bfs, "entry", "changed")
+	fileMustContainText(t, base, "/entry", "changed")
+	require.NoError(t, bfs.Rollback())
+	fileMustContainText(t, base, "/entry", "original")
+}
+
+func TestPrefixFSLinkBelowRootRequiresDirectoryBoundary(t *testing.T) {
+	fsys, err := NewPrefixFS(NewOSFS(), t.TempDir())
+	require.NoError(t, err)
+	_, err = fsys.linkBelowRoot(fsys.prefix + "-other")
+	require.ErrorIs(t, err, os.ErrNotExist)
+}

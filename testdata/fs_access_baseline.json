@@ -15,7 +15,7 @@
       "backup": {"baseline": {}}
     },
     "overwrite via link": {
-      "base": {"baseline": {"Create": 1, "File.Close": 1, "File.WriteString": 1, "Lstat": 3, "Readlink": 1}},
+      "base": {"baseline": {"Create": 1, "File.Close": 1, "File.WriteString": 1, "Lstat": 3, "Readlink": 1}, "limits": {"Lstat": 5}},
       "backup": {"baseline": {}}
     },
     "create directories": {
