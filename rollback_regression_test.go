@@ -117,3 +117,12 @@ func TestRollbackAfterChmodReadOnly(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, original.Mode(), info.Mode())
 }
+
+func TestRollbackRemovesReadOnlyDirectorySnapshot(t *testing.T) {
+	_, base, backup, bfs := NewTestBackupFS(t)
+	require.NoError(t, base.Mkdir("/dir", 0755))
+	require.NoError(t, base.Chmod("/dir", 0555))
+	require.NoError(t, bfs.Chmod("/dir", 0755))
+	require.NoError(t, bfs.Rollback())
+	mustNotExist(t, backup, "/dir")
+}
