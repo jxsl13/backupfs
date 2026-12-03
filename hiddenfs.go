@@ -216,14 +216,14 @@ func (s *HiddenFS) RemoveAll(name string) error {
 		name = root
 	}
 
-	fi, err := s.Lstat(name)
+	fi, err := s.base.Lstat(name)
 	if err != nil {
 		return &os.PathError{Op: "remove_all", Path: name, Err: err}
 	}
 
 	// if it's a file or a symlink, directly remove it
 	if !fi.IsDir() {
-		err = s.Remove(name)
+		err = s.base.Remove(name)
 		if err != nil {
 			return &os.PathError{Op: "remove_all", Path: name, Err: err}
 		}
@@ -233,22 +233,10 @@ func (s *HiddenFS) RemoveAll(name string) error {
 	// will contain only non-hidden directories
 	dirList := make([]string, 0, 2)
 
-	// directory -> walk the dir tree
-	err = walk(s.base, name, fi, func(path string, info fs.FileInfo, err error) error {
+	// HiddenFS filters directory entries before walk looks up their metadata.
+	err = walk(s, name, fi, func(path string, info fs.FileInfo, err error) error {
 		if err != nil {
 			return err
-		}
-
-		hidden, err := s.isHidden(path)
-		if err != nil {
-			return wrapErrHiddenCheckFailed(err)
-		}
-		// skip hidden files
-		if hidden {
-			if info.IsDir() {
-				return filepath.SkipDir
-			}
-			return nil
 		}
 
 		if info.IsDir() {
@@ -258,11 +246,7 @@ func (s *HiddenFS) RemoveAll(name string) error {
 		}
 
 		// file or symlink or whatever else
-		err = s.Remove(path)
-		if err != nil {
-			return err
-		}
-		return nil
+		return s.base.Remove(path)
 	})
 	if err != nil {
 		return &os.PathError{Op: "remove_all", Path: name, Err: err}

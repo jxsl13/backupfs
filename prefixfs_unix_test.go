@@ -11,6 +11,21 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func TestPrefixFSConsecutiveParents(t *testing.T) {
+	base := newCountingFS(NewOSFS())
+	fsys, err := NewPrefixFS(base, t.TempDir())
+	require.NoError(t, err)
+	require.NoError(t, fsys.MkdirAll("one/two", 0755))
+	require.NoError(t, fsys.Symlink("one/two", "alias"))
+	createFile(t, fsys, "file", "data")
+	base.takeCounts()
+
+	info, err := fsys.Stat("alias/../../file")
+	require.NoError(t, err)
+	require.EqualValues(t, 4, info.Size())
+	require.Equal(t, 2, base.takeCounts()["Readlink"])
+}
+
 func TestPrefixFSUnixOpenPathMatchesOS(t *testing.T) {
 	for _, path := range []string{"file/", "alias/../file", "missing/../file", `C:\literal`} {
 		t.Run(path, func(t *testing.T) {

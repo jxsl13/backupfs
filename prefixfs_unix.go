@@ -57,17 +57,25 @@ func (s *PrefixFS) clampParents(dir, rel string) (string, error) {
 		return rel, nil
 	}
 	var path strings.Builder
+	var parent string
 	for component := range strings.SplitSeq(rel, "/") {
 		if component == ".." {
-			parent, _, err := s.resolveBackingPath(dir+path.String(), true)
-			// With external links enabled, leave traversal beyond the mount
-			// to the base filesystem. An ordinary parent at the root still clamps.
-			if err != nil && (!s.opts.EnableSymlinkEscape || !errors.Is(err, fs.ErrNotExist)) {
-				return "", err
+			if parent == "" {
+				var err error
+				parent, _, err = s.resolveBackingPath(dir+path.String(), true)
+				// With external links enabled, leave traversal beyond the mount to the base.
+				if err != nil && (!s.opts.EnableSymlinkEscape || !errors.Is(err, fs.ErrNotExist)) {
+					return "", err
+				}
 			}
 			if parent == s.prefix {
 				component = "."
+			} else if parent != "" {
+				// A consecutive ".." starts at this already resolved directory.
+				parent = filepath.Dir(parent)
 			}
+		} else {
+			parent = ""
 		}
 		if path.Len() > 0 {
 			path.WriteByte('/')
