@@ -455,7 +455,7 @@ type pathResolution uint8
 
 const (
 	followFinalSymlink pathResolution = iota
-	keepFinalSymlink
+	createEntry
 	createDirectories
 )
 

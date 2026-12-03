@@ -120,15 +120,24 @@ type prefixOperand struct {
 	info     fs.FileInfo
 }
 
-func (s *PrefixFS) resolveOperand(name string, followFinal bool) (p prefixOperand, err error) {
+func (s *PrefixFS) operand(name string) (p prefixOperand, err error) {
 	p.absolute, p.physical, err = s.prefixPath(name)
 	if err != nil {
 		return p, err
 	}
 	p.physical, err = s.nativeOperand(name, p.physical)
+	return p, err
+}
+
+func (s *PrefixFS) resolveOperand(name string, followFinal bool) (prefixOperand, error) {
+	p, err := s.operand(name)
 	if err != nil {
 		return p, err
 	}
+	return s.resolve(p, followFinal)
+}
+
+func (s *PrefixFS) resolve(p prefixOperand, followFinal bool) (prefixOperand, error) {
 	if s.opts.EnableSymlinkEscape {
 		p.resolved = p.physical
 		return p, nil
@@ -141,15 +150,33 @@ func (s *PrefixFS) resolveOperand(name string, followFinal bool) (p prefixOperan
 	return p, err
 }
 
-func (s *PrefixFS) removablePath(name string) (string, error) {
-	p, err := s.resolveOperand(name, false)
+func (s *PrefixFS) removablePath(name, checkedDir string) (string, error) {
+	p, err := s.operand(name)
 	if err != nil {
 		return "", err
 	}
-	if p.resolved == s.prefix || filepath.Dir(p.absolute) == p.absolute {
+	root := filepath.Dir(p.absolute) == p.absolute
+	if checkedDir != "" && !root && renameParent(p.physical) == checkedDir {
+		return p.physical, nil
+	}
+	p, err = s.resolve(p, false)
+	if err != nil {
+		return "", err
+	}
+	if p.resolved == s.prefix || root {
 		return "", syscall.EPERM
 	}
 	return p.physical, nil
+}
+
+// Rename can reuse the parent check for two ordinary entries. Keep the exact
+// native spelling because cleaning a symlink followed by ".." changes its meaning.
+func renameParent(path string) string {
+	dir, leaf := filepath.Split(path)
+	if leaf == "" || leaf == "." || leaf == ".." {
+		return ""
+	}
+	return dir
 }
 
 func (s *PrefixFS) resolveBackingPath(pending string, followFinal bool) (string, fs.FileInfo, error) {
@@ -321,7 +348,7 @@ func (s *PrefixFS) OpenFile(name string, flag int, perm fs.FileMode) (File, erro
 // Remove removes a file identified by name, returning an error, if any
 // happens.
 func (s *PrefixFS) Remove(name string) error {
-	prefixed, err := s.removablePath(name)
+	prefixed, err := s.removablePath(name, "")
 	if err != nil {
 		return &fs.PathError{Op: "remove", Path: name, Err: err}
 	}
@@ -335,7 +362,7 @@ func (s *PrefixFS) RemoveAll(name string) error {
 	if name == "" {
 		return nil
 	}
-	prefixed, err := s.removablePath(name)
+	prefixed, err := s.removablePath(name, "")
 	if err != nil {
 		return &fs.PathError{Op: "remove_all", Path: name, Err: err}
 	}
@@ -350,11 +377,11 @@ func (s *PrefixFS) Rename(oldname, newname string) (err error) {
 			err = &os.LinkError{Op: "rename", Old: oldname, New: newname, Err: fileErrorCause(err)}
 		}
 	}()
-	oldpath, err := s.removablePath(oldname)
+	oldpath, err := s.removablePath(oldname, "")
 	if err != nil {
 		return err
 	}
-	newpath, err := s.removablePath(newname)
+	newpath, err := s.removablePath(newname, renameParent(oldpath))
 	if err != nil {
 		return err
 	}

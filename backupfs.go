@@ -265,7 +265,7 @@ func (fsys *BackupFS) Mkdir(name string, perm fs.FileMode) (err error) {
 	fsys.mu.Lock()
 	defer fsys.mu.Unlock()
 
-	resolvedName, err := fsys.resolveAndBackup(newOperationLookup(fsys.base), name, keepFinalSymlink)
+	resolvedName, err := fsys.resolveAndBackup(newOperationLookup(fsys.base), name, createEntry)
 	if err != nil {
 		return err
 	}
@@ -343,7 +343,7 @@ func (fsys *BackupFS) OpenFile(name string, flag int, perm fs.FileMode) (_ File,
 	const exclusiveCreate = os.O_CREATE | os.O_EXCL
 	mode := followFinalSymlink
 	if flag&exclusiveCreate == exclusiveCreate {
-		mode = keepFinalSymlink
+		mode = createEntry
 	}
 	resolvedName, err := fsys.resolveAndBackup(newOperationLookup(fsys.base), name, mode)
 	if err != nil {
@@ -678,7 +678,7 @@ func (fsys *BackupFS) Symlink(oldname, newname string) (err error) {
 	defer fsys.mu.Unlock()
 
 	// cannot resolve oldname because it is not touched and it may also contain relative paths
-	resolvedNewname, err := fsys.resolveAndBackup(newOperationLookup(fsys.base), newname, keepFinalSymlink)
+	resolvedNewname, err := fsys.resolveAndBackup(newOperationLookup(fsys.base), newname, createEntry)
 	if err != nil {
 		return err
 	}
@@ -1081,8 +1081,8 @@ func (fsys *BackupFS) resolveAndBackup(lookup FS, name string, mode pathResoluti
 	if err != nil {
 		return "", err
 	}
-	if mode == createDirectories && info != nil {
-		// MkdirAll never replaces an existing entry, even when it returns an error.
+	if info != nil && (mode == createEntry || mode == createDirectories) {
+		// Creation never overwrites an existing entry. Let the base report the result.
 		return resolved, nil
 	}
 	return resolved, fsys.tryBackup(lookup, resolved, info)
