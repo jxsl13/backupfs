@@ -480,34 +480,63 @@ func (fsys *BackupFS) Rename(oldname, newname string) (err error) {
 	if err != nil {
 		return err
 	}
-	sourceInfo, _, err := lexists(fsys.base, resolvedOldname)
+	if resolvedOldname == resolvedNewname {
+		return fsys.base.Rename(resolvedOldname, resolvedNewname)
+	}
+
+	sourceInfo, err := fsys.base.Lstat(resolvedOldname)
 	if err != nil {
+		return err
+	}
+	if err := fsys.tryBackup(resolvedOldname, sourceInfo); err != nil {
+		return err
+	}
+	if sourceInfo.IsDir() {
+		return fsys.renameDir(resolvedOldname, resolvedNewname, sourceInfo)
+	}
+	if err := fsys.tryBackup(resolvedNewname); err != nil {
+		return err
+	}
+	return fsys.base.Rename(resolvedOldname, resolvedNewname)
+}
+
+func (fsys *BackupFS) renameDir(oldDir, newDir string, sourceInfo fs.FileInfo) error {
+	targetInfo, _, err := lexists(fsys.base, newDir)
+	if err != nil {
+		return err
+	}
+	if err := fsys.tryBackup(newDir, targetInfo); err != nil {
 		return err
 	}
 
-	// Snapshot each entry at both names so rollback can undo the whole move.
-	backupEntry := func(path string, info fs.FileInfo, err error) error {
-		if err != nil {
+	targetIsDir := targetInfo != nil && targetInfo.IsDir()
+	var newPaths []string
+	err = walk(fsys.base, oldDir, sourceInfo, func(path string, info fs.FileInfo, err error) error {
+		if err != nil || path == oldDir {
 			return err
 		}
-		target := filepath.Join(resolvedNewname, strings.TrimPrefix(path, resolvedOldname))
-		if err := fsys.tryBackup(target); err != nil {
-			return err
+		if !fsys.alreadySeen(path) {
+			if err := fsys.tryBackup(path, info); err != nil {
+				return err
+			}
 		}
-		return fsys.tryBackup(path, info)
-	}
-	if sourceInfo != nil && sourceInfo.IsDir() && resolvedOldname != resolvedNewname {
-		err = walk(fsys.base, resolvedOldname, sourceInfo, backupEntry)
-	} else {
-		err = backupEntry(resolvedOldname, sourceInfo, nil)
-	}
-	if err != nil {
-		return err
-	}
 
-	err = fsys.base.Rename(resolvedOldname, resolvedNewname)
+		target := filepath.Join(newDir, strings.TrimPrefix(path, oldDir))
+		if targetIsDir {
+			return fsys.tryBackup(target)
+		}
+		// Record new children only after the rename succeeds.
+		newPaths = append(newPaths, target)
+		return nil
+	})
 	if err != nil {
 		return err
+	}
+	if err := fsys.base.Rename(oldDir, newDir); err != nil {
+		return err
+	}
+	for _, path := range newPaths {
+		fsys.setInfoIfNotAlreadySeen(path, nil)
 	}
 	return nil
 }

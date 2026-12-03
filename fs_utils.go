@@ -291,35 +291,24 @@ func restoreFile(name string, backupFi fs.FileInfo, base, backup FS) (err error)
 	defer func() { _ = f.Close() }()
 
 	fi, err := f.Stat()
-	if err != nil {
-		// best effort, see above
+	if err != nil || !fi.Mode().IsRegular() {
+		// A missing or invalid backup cannot be restored.
 		return nil
 	}
-
-	if !fi.Mode().IsRegular() {
-		// remove dir/symlink/etc and create a file there
-		err = base.RemoveAll(name)
-		if err != nil {
-			// we failed to remove the directory
-			// supposedly we cannot restore the file, as the directory still exists
-			return nil
-		}
+	if backupFi == nil {
+		backupFi = fi
 	}
 
-	// in case that the application dooes not hold any backup data in memory anymore
-	// we fallback to using the file permissions of the actual backed up file
-	if backupFi != nil {
-		fi = backupFi
-	}
-
-	// move file back to base system
-	err = copyFile(base, name, backupFi, f)
+	current, exists, err := lexists(base, name)
 	if err != nil {
-		// failed to restore file
-		// critical error, most likely due to network problems
 		return err
 	}
-	return nil
+	if exists && !current.Mode().IsRegular() {
+		if err := base.Remove(name); err != nil {
+			return err
+		}
+	}
+	return copyFile(base, name, backupFi, f)
 }
 
 func restoreSymlink(name string, backupFi fs.FileInfo, base, backup FS) (err error) {
