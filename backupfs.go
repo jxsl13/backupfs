@@ -1123,7 +1123,7 @@ func (fsys *BackupFS) tryBackup(lookup FS, resolvedName string, knownInfo ...fs.
 			return err
 		}
 		defer func() { _ = file.Close() }()
-		err = copyFile(fsys.backup, resolvedName, info, file)
+		err = copyFile(fsys.backup, resolvedName, info, file, os.O_EXCL)
 	case fileMode&os.ModeSymlink != 0:
 		err = copySymlink(lookup, fsys.backup, resolvedName, info)
 	default:
