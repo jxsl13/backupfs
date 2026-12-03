@@ -5,6 +5,7 @@ package backupfs
 import (
 	"os"
 	"path/filepath"
+	"syscall"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -13,7 +14,7 @@ import (
 func TestPrefixFSUnixOpenPathMatchesOS(t *testing.T) {
 	for _, path := range []string{"file/", "alias/../file", "missing/../file", `C:\literal`} {
 		t.Run(path, func(t *testing.T) {
-			run := func(prefix, allowExternal bool) (string, string, bool) {
+			run := func(prefix, allowExternal bool) (string, string, error) {
 				dir := t.TempDir()
 				require.NoError(t, os.MkdirAll(filepath.Join(dir, "nested", "dir"), 0755))
 				require.NoError(t, os.Symlink("nested/dir", filepath.Join(dir, "alias")))
@@ -37,12 +38,18 @@ func TestPrefixFSUnixOpenPathMatchesOS(t *testing.T) {
 					require.NoError(t, err)
 					return string(data)
 				}
-				return read("file"), read("nested/file"), err == nil
+				return read("file"), read("nested/file"), err
 			}
-			wantFile, wantNested, wantOK := run(false, false)
+			wantFile, wantNested, wantErr := run(false, false)
 			for _, allowExternal := range []bool{false, true} {
-				gotFile, gotNested, gotOK := run(true, allowExternal)
-				require.Equal(t, wantOK, gotOK)
+				gotFile, gotNested, gotErr := run(true, allowExternal)
+				if wantErr == nil {
+					require.NoError(t, gotErr)
+				} else {
+					var errno syscall.Errno
+					require.ErrorAs(t, wantErr, &errno)
+					require.ErrorIs(t, gotErr, errno)
+				}
 				require.Equal(t, wantFile, gotFile)
 				require.Equal(t, wantNested, gotNested)
 			}

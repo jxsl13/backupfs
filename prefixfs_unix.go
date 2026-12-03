@@ -62,7 +62,7 @@ func (s *PrefixFS) clampParents(dir, rel string) (string, error) {
 			parent, err := s.resolveBackingPath(dir+path.String(), true)
 			// With external links enabled, leave traversal beyond the mount
 			// to the base filesystem. An ordinary parent at the root still clamps.
-			if err != nil && !(s.opts.EnableSymlinkEscape && errors.Is(err, fs.ErrNotExist)) {
+			if err != nil && (!s.opts.EnableSymlinkEscape || !errors.Is(err, fs.ErrNotExist)) {
 				return "", err
 			}
 			if parent == s.prefix {

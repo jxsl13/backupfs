@@ -439,6 +439,19 @@ func (s *PrefixFS) Symlink(oldname, newname string) (err error) {
 	return s.base.Symlink(target, newPathPrefixed)
 }
 
+// A Unix parent component may follow a symlink into a deeper directory.
+// Check the actual ancestors without dereferencing the target's final entry.
+func (s *PrefixFS) validateLinkTarget(rel string) error {
+	if hasParentComponent(rel) {
+		_, err := s.resolveBackingPath(rel, false)
+		return err
+	}
+	if !filepath.IsLocal(rel) {
+		return fs.ErrNotExist
+	}
+	return nil
+}
+
 // Readlink only returns absolute or relative paths, never root relative paths.
 func (s *PrefixFS) Readlink(name string) (_ string, err error) {
 	defer func() {
@@ -464,16 +477,20 @@ func (s *PrefixFS) Readlink(name string) (_ string, err error) {
 		if err != nil {
 			return "", err
 		}
-		if !filepath.IsLocal(rel) {
-			return "", fs.ErrNotExist
+		if err := s.validateLinkTarget(rel); err != nil {
+			return "", err
 		}
 		return virtualLinkPath(rel)
 	}
 	if filepath.VolumeName(target) != "" || strings.HasPrefix(target, separator) {
 		return "", fs.ErrNotExist
 	}
-	dest := filepath.Join(filepath.Dir(prefixedNewPath), target)
-	if _, err := s.linkBelowRoot(dest); err != nil {
+	link, err := s.linkBelowRoot(prefixedNewPath)
+	if err != nil {
+		return "", err
+	}
+	dir, _ := filepath.Split(link)
+	if err := s.validateLinkTarget(dir + target); err != nil {
 		return "", err
 	}
 	return target, nil
