@@ -64,3 +64,17 @@ func TestPrefixFSUnixNestedRootThroughSymlink(t *testing.T) {
 	_, err = os.Stat(filepath.Join(dir, "nested", "entry"))
 	require.NoError(t, err)
 }
+
+func TestPrefixFSUnixReadlinkPreservesParentComponents(t *testing.T) {
+	fsys, err := NewPrefixFS(NewOSFS(), t.TempDir())
+	require.NoError(t, err)
+	require.NoError(t, fsys.MkdirAll("nested/dir", 0755))
+	require.NoError(t, fsys.Symlink("nested/dir", "alias"))
+	for _, target := range []string{"alias/../../item", "/alias/../../item"} {
+		require.NoError(t, fsys.Symlink(target, "link"))
+		got, err := fsys.Readlink("link")
+		require.NoError(t, err)
+		require.Equal(t, target, got)
+		require.NoError(t, fsys.Remove("link"))
+	}
+}
