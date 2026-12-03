@@ -21,6 +21,8 @@ type chaosFS struct {
 	fired    bool
 }
 
+func (c *chaosFS) Abs(name string) (string, error) { return fsAbs(c.FS, name) }
+
 func (c *chaosFS) fault(op, path string) error {
 	if !c.armed || c.fired || op != c.op || path != c.path {
 		return nil
@@ -98,6 +100,34 @@ func nativeFault(t *testing.T, op string) error {
 	return pe.Err
 }
 
+func chaosTestFS(t *testing.T, root string) FS {
+	t.Helper()
+	p, err := NewPrefixFS(NewOSFS(), t.TempDir())
+	require.NoError(t, err)
+	require.NoError(t, p.MkdirAll(root, 0700))
+	return p
+}
+
+func TestFailedSnapshotPreservesExistingBackup(t *testing.T) {
+	root, err := filepath.Abs(separator)
+	require.NoError(t, err)
+	base, backup := chaosTestFS(t, root), chaosTestFS(t, root)
+	name := filepath.Join(root, "file")
+	createFile(t, base, name, "original")
+	createFile(t, backup, name, "previous")
+	before := createFSState(t, backup, root)
+	c := &chaosFS{FS: base, op: "read", path: name, after: 3, cause: nativeFault(t, "read"), armed: true}
+	bfs := NewBackupFS(c, backup)
+	require.ErrorIs(t, bfs.Remove(name), c.cause)
+	mustEqualFSState(t, before, backup, root)
+	fileMustContainText(t, base, name, "original")
+
+	require.NoError(t, bfs.Remove(name))
+	fileMustContainText(t, backup, name, "original")
+	require.NoError(t, bfs.Rollback())
+	fileMustContainText(t, base, name, "original")
+}
+
 func FuzzBackupFSIOFailures(f *testing.F) {
 	cases := []struct {
 		op       string
@@ -115,27 +145,26 @@ func FuzzBackupFSIOFailures(f *testing.F) {
 		f.Add(uint8(i), uint8(0), uint8(0))
 		f.Add(uint8(i), uint8(1), uint8(5))
 	}
+	f.Add(uint8(1), uint8(128), uint8(3))
 	f.Fuzz(func(t *testing.T, scenario, entry, offset uint8) {
 		root, err := filepath.Abs(separator)
 		require.NoError(t, err)
-		tempFS := func() FS {
-			p, err := NewPrefixFS(NewOSFS(), t.TempDir())
-			require.NoError(t, err)
-			require.NoError(t, p.MkdirAll(root, 0700))
-			return p
-		}
-		base, backup := tempFS(), tempFS()
+		base, backup := chaosTestFS(t, root), chaosTestFS(t, root)
 		dir := filepath.Join(root, "work")
 		files := []string{filepath.Join(dir, "first"), filepath.Join(dir, "second")}
 		for _, name := range files {
 			createFile(t, base, name, "original "+filepath.Base(name))
 		}
+		tc := cases[int(scenario)%len(cases)]
+		name := files[int(entry)%len(files)]
+		if !tc.rollback && tc.op != "remove" && entry&128 != 0 {
+			require.NoError(t, base.Chmod(name, 0444))
+			t.Cleanup(func() { _ = base.Chmod(name, 0600) })
+		}
 		createFile(t, backup, filepath.Join(root, "unrelated"), "keep")
 		before := createFSState(t, base, root)
 		beforeBackup := createFSState(t, backup, root)
 
-		tc := cases[int(scenario)%len(cases)]
-		name := files[int(entry)%len(files)]
 		c := &chaosFS{
 			op: tc.op, path: name, after: int(offset) % len("original "+filepath.Base(name)),
 			cause: nativeFault(t, tc.op), armed: !tc.rollback,

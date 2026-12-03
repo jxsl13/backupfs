@@ -77,6 +77,10 @@ jobs:
       - name: Code Coverage
         run: go test ./... -timeout 120s -race -count=1 -covermode=atomic -coverprofile=coverage.txt
 
+      - name: Exercise random filesystem failures
+        if: matrix.go-version == 'stable'
+        run: go test -run='^$' -fuzz='^FuzzBackupFSIOFailures$' -fuzztime=10s -parallel=2 .
+
       - name: Upload coverage to Codecov
         uses: codecov/codecov-action@v7
         with:

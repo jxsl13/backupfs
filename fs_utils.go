@@ -1,6 +1,7 @@
 package backupfs
 
 import (
+	"crypto/rand"
 	"errors"
 	"fmt"
 	"io"
@@ -149,25 +150,44 @@ func copyModeAndOwner(fsys FS, name string, original, current fs.FileInfo) error
 	return nil
 }
 
-func copyFile(fsys FS, name string, info fs.FileInfo, sourceFile File) (err error) {
+func copyFile(fsys FS, name string, info fs.FileInfo, sourceFile File, flag int) (err error) {
 	defer func() {
 		if err != nil {
-			err = fmt.Errorf("%w: %s: %v", errCopyFileFailed, name, err)
+			err = fmt.Errorf("%w: %s: %w", errCopyFileFailed, name, err)
 		}
 	}()
 
 	if !info.Mode().IsRegular() {
 		return fmt.Errorf("%w: %s", errFileInfoExpected, name)
 	}
-	//
 	targetMode := info.Mode() & chmodBits
-
-	err = writeFile(fsys, name, targetMode, sourceFile)
+	path := name
+	open := func(path string) (File, error) {
+		return fsys.OpenFile(path, os.O_RDWR|os.O_CREATE|flag, targetMode.Perm())
+	}
+	target, err := open(path)
+	if flag == os.O_EXCL && errors.Is(err, fs.ErrExist) {
+		// Publish over an existing backup only after the new copy is complete.
+		path = filepath.Join(filepath.Dir(name), ".backupfs-"+rand.Text())
+		target, err = open(path)
+	}
+	if err != nil {
+		return err
+	}
+	if flag == os.O_EXCL {
+		// This call owns the new entry. Rollback must never restore a partial snapshot.
+		defer func() {
+			if err != nil {
+				err = errors.Join(err, removeRollbackPath(fsys, path))
+			}
+		}()
+	}
+	err = writeFile(target, sourceFile)
 	if err != nil {
 		return err
 	}
 
-	newFileInfo, err := fsys.Lstat(name)
+	newFileInfo, err := fsys.Lstat(path)
 	if err != nil {
 		return err
 	}
@@ -175,7 +195,7 @@ func copyFile(fsys FS, name string, info fs.FileInfo, sourceFile File) (err erro
 	newMode := newFileInfo.Mode() & chmodBits
 	if !equalMode(newMode, targetMode) {
 		// not equal, update it
-		err = fsys.Chmod(name, targetMode)
+		err = fsys.Chmod(path, targetMode)
 		if err != nil {
 			return err
 		}
@@ -185,7 +205,7 @@ func copyFile(fsys FS, name string, info fs.FileInfo, sourceFile File) (err erro
 	currentModTime := newFileInfo.ModTime()
 
 	if !currentModTime.Equal(targetModTime) {
-		err = ignoreChtimesError(fsys.Chtimes(name, targetModTime, targetModTime))
+		err = ignoreChtimesError(fsys.Chtimes(path, targetModTime, targetModTime))
 		if err != nil {
 			return err
 		}
@@ -194,20 +214,18 @@ func copyFile(fsys FS, name string, info fs.FileInfo, sourceFile File) (err erro
 	// might cause a windows error that this function is not implemented by the OS
 	// in a unix fassion
 	// permission and not implemented errors are ignored
-	err = ignoreChownError(chown(info, newFileInfo, name, fsys))
+	err = ignoreChownError(chown(info, newFileInfo, path, fsys))
 	if err != nil {
 		return err
 	}
 
+	if path != name {
+		return fsys.Rename(path, name)
+	}
 	return nil
 }
 
-func writeFile(fsys FS, name string, perm fs.FileMode, content io.Reader) (err error) {
-	// same as create but with custom permissions
-	file, err := fsys.OpenFile(name, os.O_RDWR|os.O_CREATE|os.O_TRUNC, perm.Perm())
-	if err != nil {
-		return err
-	}
+func writeFile(file File, content io.Reader) (err error) {
 	defer func() {
 		err = errors.Join(err, file.Close())
 	}()
@@ -299,7 +317,7 @@ func restoreFile(name string, backupFi fs.FileInfo, base, backup FS) (err error)
 			return err
 		}
 	}
-	return copyFile(base, name, backupFi, f)
+	return copyFile(base, name, backupFi, f, os.O_TRUNC)
 }
 
 func restoreSymlink(name string, backupFi fs.FileInfo, base, backup FS) (err error) {
