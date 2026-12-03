@@ -210,7 +210,7 @@ func (s *HiddenFS) RemoveAll(name string) error {
 	dirList := make([]string, 0, 2)
 
 	// directory -> walk the dir tree
-	err = Walk(s.base, name, func(path string, info fs.FileInfo, err error) error {
+	err = walk(s.base, name, fi, func(path string, info fs.FileInfo, err error) error {
 		if err != nil {
 			return err
 		}
@@ -221,7 +221,9 @@ func (s *HiddenFS) RemoveAll(name string) error {
 		}
 		// skip hidden files
 		if hidden {
-			// we do not touch hidden
+			if info.IsDir() {
+				return filepath.SkipDir
+			}
 			return nil
 		}
 

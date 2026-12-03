@@ -1,0 +1,58 @@
+{
+  "baseline_commit": "f714c735ef2128b2cb0351a6a30459f18c1356fe",
+  "baseline_platform": "linux/amd64",
+  "workloads": {
+    "read only": {
+      "base": {"baseline": {"File.Close": 1, "File.Read": 2, "OpenFile": 1}},
+      "backup": {"baseline": {}}
+    },
+    "first overwrite": {
+      "base": {"baseline": {"Create": 1, "File.Close": 2, "File.Read": 2, "File.WriteString": 1, "Lstat": 7, "Open": 1}, "limits": {"Lstat": 4}},
+      "backup": {"baseline": {"Chtimes": 1, "File.Close": 1, "File.Write": 1, "Lstat": 6, "MkdirAll": 3, "OpenFile": 1}, "limits": {"Chtimes": 3, "Lstat": 3}}
+    },
+    "repeat overwrite": {
+      "base": {"baseline": {"Create": 1, "File.Close": 1, "File.WriteString": 1, "Lstat": 4}},
+      "backup": {"baseline": {}}
+    },
+    "overwrite via link": {
+      "base": {"baseline": {"Create": 1, "File.Close": 1, "File.WriteString": 1, "Lstat": 3, "Readlink": 1}},
+      "backup": {"baseline": {}}
+    },
+    "create directories": {
+      "base": {"baseline": {"Lstat": 4, "MkdirAll": 1}, "limits": {"Lstat": 3}},
+      "backup": {"baseline": {}}
+    },
+    "create file": {
+      "base": {"baseline": {"Create": 1, "File.Close": 1, "File.WriteString": 1, "Lstat": 5}},
+      "backup": {"baseline": {}}
+    },
+    "rename sibling": {
+      "base": {"baseline": {"Lstat": 10, "Rename": 1}, "limits": {"Lstat": 6}},
+      "backup": {"baseline": {}}
+    },
+    "refresh snapshot": {
+      "base": {"baseline": {"File.Close": 2, "File.Read": 4, "Lstat": 11, "Open": 2}, "limits": {"Lstat": 10}},
+      "backup": {"baseline": {"Chtimes": 3, "File.Close": 2, "File.Write": 2, "Lstat": 7, "MkdirAll": 1, "OpenFile": 2, "Remove": 1}, "limits": {"Lstat": 4}}
+    },
+    "rename tree": {
+      "base": {"baseline": {"File.Close": 2, "File.Readdirnames": 2, "Lstat": 9, "Open": 2, "Rename": 1}, "limits": {"Lstat": 7}},
+      "backup": {"baseline": {}}
+    },
+    "remove moved tree": {
+      "base": {"baseline": {"File.Close": 2, "File.Readdirnames": 2, "Lstat": 6, "Open": 2, "Remove": 4}},
+      "backup": {"baseline": {}}
+    },
+    "rollback": {
+      "base": {"baseline": {"Chtimes": 5, "File.Close": 2, "File.Write": 2, "Lstat": 20, "MkdirAll": 3, "OpenFile": 2, "Remove": 3}, "limits": {"Lstat": 7, "Remove": 8}},
+      "backup": {"baseline": {"File.Close": 2, "File.Read": 4, "File.Stat": 2, "Lstat": 5, "Open": 2, "Remove": 5}, "limits": {"Lstat": 0}}
+    },
+    "remove original tree": {
+      "base": {"baseline": {"File.Close": 4, "File.Read": 4, "File.Readdirnames": 2, "Lstat": 10, "Open": 4, "Remove": 4}, "limits": {"Lstat": 6}},
+      "backup": {"baseline": {"Chtimes": 5, "File.Close": 2, "File.Write": 2, "Lstat": 10, "MkdirAll": 4, "OpenFile": 2}, "limits": {"Lstat": 5}}
+    },
+    "rollback removal": {
+      "base": {"baseline": {"Chtimes": 5, "File.Close": 2, "File.Write": 2, "Lstat": 12, "MkdirAll": 3, "OpenFile": 2}, "limits": {"Lstat": 7}},
+      "backup": {"baseline": {"File.Close": 2, "File.Read": 4, "File.Stat": 2, "Lstat": 5, "Open": 2, "Remove": 5}, "limits": {"Lstat": 0}}
+    }
+  }
+}

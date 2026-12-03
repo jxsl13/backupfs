@@ -652,7 +652,7 @@ func TestBackupFS_BackupRequiredResolvesKnownSymlinkInfo(t *testing.T) {
 	createSymlink(t, base, target, link)
 	linkInfo, err := base.Lstat(link)
 	require.NoError(t, err)
-	info, required, err := backupFS.backupRequired(target, linkInfo)
+	info, required, err := backupFS.backupRequired(base, target, linkInfo)
 	require.NoError(t, err)
 	require.True(t, required)
 	require.True(t, info.Mode().IsRegular(), "snapshot metadata must describe the resolved file, not its symlink")

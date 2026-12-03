@@ -150,7 +150,7 @@ func copyDir(fsys FS, name string, info fs.FileInfo) (err error) {
 
 	// https://pkg.go.dev/os#Chown
 	// Windows & Plan9 not supported
-	err = ignoreChownError(chown(info, name, fsys))
+	err = ignoreChownError(chown(info, newDirInfo, name, fsys))
 	if err != nil {
 		return err
 	}
@@ -203,7 +203,7 @@ func copyFile(fsys FS, name string, info fs.FileInfo, sourceFile File) (err erro
 	// might cause a windows error that this function is not implemented by the OS
 	// in a unix fassion
 	// permission and not implemented errors are ignored
-	err = ignoreChownError(chown(info, name, fsys))
+	err = ignoreChownError(chown(info, newFileInfo, name, fsys))
 	if err != nil {
 		return err
 	}
@@ -254,25 +254,16 @@ func copySymlink(source, target FS, name string, info fs.FileInfo) (err error) {
 
 // Chown is an operating system dependent implementation.
 // only tries to change owner in cas ethat the owner differs
-func chown(from fs.FileInfo, toName string, fsys FS) error {
-
-	oldOwnerFi, err := fsys.Lstat(toName)
-	if err != nil {
-		return fmt.Errorf("lstat for chown failed: %w", err)
-	}
-
-	oldUid := toUID(oldOwnerFi)
-	oldGid := toGID(oldOwnerFi)
+func chown(from, to fs.FileInfo, toName string, fsys FS) error {
+	oldUid := toUID(to)
+	oldGid := toGID(to)
 
 	newUid := toUID(from)
 	newGid := toGID(from)
 
 	// only update when something changed
 	if oldUid != newUid || oldGid != newGid {
-		err = fsys.Chown(toName, toUID(from), toGID(from))
-		if err != nil {
-			return err
-		}
+		return fsys.Chown(toName, newUid, newGid)
 	}
 	return nil
 }
@@ -389,17 +380,56 @@ func isAbs(name string) bool {
 	return filepath.IsAbs(filepath.FromSlash(name))
 }
 
-type resolverFS interface {
-	Lstat(name string) (fs.FileInfo, error)
-	Readlink(name string) (string, error)
+// operationLookup shares path metadata between resolution and backup within one BackupFS call.
+type operationLookup struct {
+	FS
+	paths map[string]pathObservation
 }
 
-func resolvePath(fsys resolverFS, filePath string) (resolvedFilePath string, err error) {
+type pathObservation struct {
+	info fs.FileInfo
+	err  error
+	link string
+}
+
+func newOperationLookup(base FS) FS {
+	return &operationLookup{FS: base, paths: make(map[string]pathObservation)}
+}
+
+func (l *operationLookup) Remove(name string) error {
+	// RemoveAll continues walking after each removal, which also changes the parent.
+	clear(l.paths)
+	return l.FS.Remove(name)
+}
+
+func (l *operationLookup) Lstat(name string) (fs.FileInfo, error) {
+	if p, ok := l.paths[name]; ok {
+		return p.info, p.err
+	}
+	info, err := l.FS.Lstat(name)
+	l.paths[name] = pathObservation{info: info, err: err}
+	return info, err
+}
+
+func (l *operationLookup) Readlink(name string) (string, error) {
+	p, observed := l.paths[name]
+	if p.link != "" {
+		return p.link, nil
+	}
+	link, err := l.FS.Readlink(name)
+	if observed && err == nil {
+		p.link = link
+		l.paths[name] = p
+	}
+	return link, err
+}
+
+func resolvePath(fsys FS, filePath string) (resolvedFilePath string, err error) {
 	resolvedFilePath, _, err = resolvePathWithInfo(fsys, filePath)
 	return resolvedFilePath, err
 }
 
-func resolvePathWithFound(fsys resolverFS, filePath string) (resolvedFilePath string, found bool, err error) {
+func resolvePathWithFound(fsys FS, filePath string) (resolvedFilePath string, found bool, err error) {
 	resolvedFilePath, fi, err := resolvePathWithInfo(fsys, filePath)
 	return resolvedFilePath, fi != nil, err
 }
@@ -408,7 +438,7 @@ func resolvePathWithFound(fsys resolverFS, filePath string) (resolvedFilePath st
 // The returned path is the resolved path.
 // In case that the returned path is not equal to the path that was passed to this function
 // then there was a symlink somewhere along the way to that file or directory.
-func resolvePathWithInfo(fsys resolverFS, filePath string) (resolvedFilePath string, fi fs.FileInfo, err error) {
+func resolvePathWithInfo(fsys FS, filePath string) (resolvedFilePath string, fi fs.FileInfo, err error) {
 	defer func() {
 		if err != nil {
 			err = fmt.Errorf("failed to resolve path: %s: %w", filePath, err)
