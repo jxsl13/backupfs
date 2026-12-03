@@ -5,6 +5,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"strconv"
 	"syscall"
 	"testing"
 	"time"
@@ -172,4 +173,29 @@ func TestBackupFSMkdirAllMatchesOSParentTraversal(t *testing.T) {
 	gotFirst, gotLast := run(bfs, "/work")
 	require.Equal(t, wantFirst, gotFirst)
 	require.Equal(t, wantLast, gotLast)
+}
+
+func TestBackupFSMatchesOSSymlinkLimit(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "target")
+	require.NoError(t, os.WriteFile(path, nil, 0600))
+	for i := range 64 {
+		link := filepath.Join(dir, strconv.Itoa(i))
+		require.NoError(t, os.Symlink(filepath.Base(path), link))
+		path = link
+	}
+	open := func(fsys FS) error {
+		f, err := fsys.OpenFile(path, os.O_WRONLY, 0)
+		if err != nil {
+			return err
+		}
+		return f.Close()
+	}
+	want := open(NewOSFS())
+	got := open(New(t.TempDir()))
+	if want == nil {
+		require.NoError(t, got)
+	} else {
+		require.EqualError(t, got, want.Error())
+	}
 }

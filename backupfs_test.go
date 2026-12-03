@@ -272,12 +272,14 @@ func TestBackupFS_OpenFileReadOnlyBypassesSnapshots(t *testing.T) {
 	createFile(t, base, filePath, "original contents")
 	counting := &lstatCountingFS{FS: backupFS.base, calls: make(map[string]int)}
 	backupFS.base = counting
-	file, err := backupFS.OpenFile(filePath, os.O_RDONLY, 0)
-	require.NoError(t, err)
-	contents, err := io.ReadAll(file)
-	require.NoError(t, err)
-	require.NoError(t, file.Close())
-	require.Equal(t, "original contents", string(contents))
+	for _, flag := range []int{os.O_RDONLY, os.O_RDONLY | os.O_SYNC} {
+		file, err := backupFS.OpenFile(filePath, flag, 0)
+		require.NoError(t, err)
+		contents, err := io.ReadAll(file)
+		require.NoError(t, err)
+		require.NoError(t, file.Close())
+		require.Equal(t, "original contents", string(contents))
+	}
 	require.Empty(t, counting.calls)
 	require.Empty(t, backupFS.Map())
 	mustNotExist(t, backup, filePath)
