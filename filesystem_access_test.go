@@ -216,6 +216,59 @@ func TestMkdirAllExistingEntrySkipsBackup(t *testing.T) {
 	})
 }
 
+func TestCreateExistingEntrySkipsBackup(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		call func(FS, string) error
+	}{
+		{"Mkdir", func(f FS, path string) error { return f.Mkdir(path, 0755) }},
+		{"Symlink", func(f FS, path string) error { return f.Symlink("target", path) }},
+		{"OpenFile", func(f FS, path string) error {
+			file, err := f.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
+			if err == nil {
+				err = file.Close()
+			}
+			return err
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, base, backup, _ := NewTestBackupFS(t)
+			path := testutils.AbsFilePath(t, "/work/file")
+			createFile(t, base, path, "original")
+			calls := newCountingFS(backup)
+			fsys := NewBackupFS(base, calls)
+
+			require.ErrorIs(t, tc.call(fsys, path), os.ErrExist)
+			require.Empty(t, calls.takeCounts())
+			createFile(t, fsys, path, "changed")
+			require.NoError(t, fsys.Rollback())
+			fileMustContainText(t, base, path, "original")
+		})
+	}
+}
+
+func TestPrefixFSRenameChecksSharedParentOnce(t *testing.T) {
+	calls := newCountingFS(NewOSFS())
+	fsys, err := NewPrefixFS(calls, t.TempDir())
+	require.NoError(t, err)
+	from, to := filepath.Join("alias", "from"), filepath.Join("alias", "to")
+	for _, dir := range []string{"one", "two"} {
+		createFile(t, fsys, filepath.Join(dir, "from"), dir)
+		require.NoError(t, fsys.Symlink(dir, "alias"))
+		calls.takeCounts()
+		_, err := fsys.Lstat(from)
+		require.NoError(t, err)
+		budget := calls.takeCounts()
+		budget["Lstat"]-- // Rename only inspects the parent.
+		budget["Rename"] = 1
+
+		require.NoError(t, fsys.Rename(from, to))
+		require.Equal(t, budget, calls.takeCounts())
+		fileMustContainText(t, fsys, filepath.Join(dir, "to"), dir)
+		require.NoError(t, fsys.Remove("alias"))
+	}
+}
+
 func TestRollbackPreservesUntrackedChild(t *testing.T) {
 	_, base, _, fsys := NewTestBackupFS(t)
 	dir := testutils.AbsFilePath(t, "/new")
