@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strings"
 	"sync"
 	"time"
 )
@@ -471,22 +472,35 @@ func (fsys *BackupFS) Rename(oldname, newname string) (err error) {
 	fsys.mu.Lock()
 	defer fsys.mu.Unlock()
 
-	resolvedOldname, sourceInfo, err := resolvePathWithInfo(fsys, oldname)
+	resolvedOldname, err := fsys.realParentPath(oldname)
+	if err != nil {
+		return err
+	}
+	resolvedNewname, err := fsys.realParentPath(newname)
+	if err != nil {
+		return err
+	}
+	sourceInfo, _, err := lexists(fsys.base, resolvedOldname)
 	if err != nil {
 		return err
 	}
 
-	resolvedNewname, targetInfo, err := resolvePathWithInfo(fsys, newname)
-	if err != nil {
-		return err
+	// Snapshot each entry at both names so rollback can undo the whole move.
+	backupEntry := func(path string, info fs.FileInfo, err error) error {
+		if err != nil {
+			return err
+		}
+		target := filepath.Join(resolvedNewname, strings.TrimPrefix(path, resolvedOldname))
+		if err := fsys.tryBackup(target); err != nil {
+			return err
+		}
+		return fsys.tryBackup(path, info)
 	}
-
-	err = fsys.tryBackup(resolvedNewname, targetInfo)
-	if err != nil {
-		return err
+	if sourceInfo != nil && sourceInfo.IsDir() && resolvedOldname != resolvedNewname {
+		err = walk(fsys.base, resolvedOldname, sourceInfo, backupEntry)
+	} else {
+		err = backupEntry(resolvedOldname, sourceInfo, nil)
 	}
-
-	err = fsys.tryBackup(resolvedOldname, sourceInfo)
 	if err != nil {
 		return err
 	}
@@ -887,6 +901,9 @@ func (fsys *BackupFS) realPath(name string) (resolvedName string, err error) {
 // in order not to backup the same files twice, in case they are toched through the symlink or through the
 // original path.
 func (fsys *BackupFS) realParentPath(name string) (resolvedName string, err error) {
+	if name == "" {
+		return "", errors.New("empty file path")
+	}
 	cpath := filepath.Clean(name)
 	parent, err := resolvePath(fsys, filepath.Dir(cpath))
 	if err != nil {
