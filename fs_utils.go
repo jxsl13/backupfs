@@ -14,6 +14,8 @@ import (
 )
 
 var (
+	errTooManyLinks = errors.New("too many symbolic links")
+
 	errSymlinkInfoExpected = errors.New("expecting a symlink file-info")
 	errDirInfoExpected     = errors.New("expecting a directory file-info")
 	errFileInfoExpected    = errors.New("expecting a file file-info")
@@ -501,7 +503,7 @@ func resolvePathWithInfo(fsys FS, filePath string, mode pathResolution) (string,
 			if !isAbs(target) {
 				target = filepath.Dir(path) + separator + target
 			}
-			next, err = absoluteLookupPath(fsys, target + remaining)
+			next, err = absoluteLookupPath(fsys, target+remaining)
 			return false, err
 		})
 		if err != nil {
@@ -512,7 +514,7 @@ func resolvePathWithInfo(fsys FS, filePath string, mode pathResolution) (string,
 		}
 		resolved = next
 	}
-	return "", nil, errors.New("too many symbolic links")
+	return "", nil, errTooManyLinks
 }
 
 // On Unix, each ".." is reached through the preceding directory. Windows

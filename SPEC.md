@@ -32,7 +32,7 @@ Go lib. Stacked filesystem layers give backup-on-write + rollback. App modify fi
 
 ## §V — invariants
 
-- V1 PrefixFS: no escape prefix. Any path resolved abs+joined under prefix; if not HasPrefix(prefix) → `syscall.EPERM`. (prefixfs.go:110) Confirmed by FuzzPrefixFS.
+- V1 PrefixFS resolves relative names from the virtual root and exposes virtual names in file handles and native filesystem errors. By default, links followed by an operation must stay within the configured subtree. See TestPrefixFSVirtualRoot.
 - V2 PrefixFS: cannot Remove/RemoveAll/Rename the prefix root itself → `EPERM`. (prefixfs.go:201,222,242)
 - V3 BackupFS: file backed up at most once. First modify backs up original state; later modifies skip (alreadySeen). (backupfs.go:1108 backupRequired)
 - V4 BackupFS: file absent in base at modify time recorded as `nil` info; Rollback removes it (not restore). (backupfs.go:672,1120)

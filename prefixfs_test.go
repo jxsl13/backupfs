@@ -238,3 +238,10 @@ func TestBackupFSUsesPrefixRootForRelativeNames(t *testing.T) {
 	require.NoError(t, bfs.Rollback())
 	fileMustContainText(t, base, "/entry", "original")
 }
+
+func TestPrefixFSLinkBelowRootRequiresDirectoryBoundary(t *testing.T) {
+	fsys, err := NewPrefixFS(NewOSFS(), t.TempDir())
+	require.NoError(t, err)
+	_, err = fsys.linkBelowRoot(fsys.prefix + "-other")
+	require.ErrorIs(t, err, os.ErrNotExist)
+}

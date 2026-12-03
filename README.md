@@ -53,9 +53,9 @@ then you will have a much easier time!
 
 ## PrefixFS
 
-`PrefixFS` forces a filesystem to have a specific prefix.
-Any attempt to escape the prefix path by directory traversal is prevented, forcing the application to stay within the designated prefix directory.
-This prefix makes the directory basically the application's root directory.
+`PrefixFS` presents its configured directory as the filesystem root. Relative names start at that root, so `Open("config")` and `Open("/config")` refer to the same entry. Windows drive-qualified names retain their per-volume mapping. File handles and native filesystem errors use caller-visible paths.
+
+By default, PrefixFS checks symlink targets against the backing directory. The explicit `PrefixFSWithEnableSymlinkEscape(true)` option permits external targets. The generic `FS` interface performs link checks and filesystem operations separately, so a backing tree concurrently changed outside PrefixFS requires operating-system isolation for a security boundary.
 
 ## BackupFS
 
