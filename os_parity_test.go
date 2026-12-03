@@ -133,3 +133,26 @@ func TestBackupFSCreateMatchesOSPath(t *testing.T) {
 		})
 	}
 }
+
+func TestBackupFSMkdirAllMatchesOSParentTraversal(t *testing.T) {
+	run := func(fsys FS, dir string) (bool, bool) {
+		path := dir + string(os.PathSeparator) + filepath.FromSlash("first/../last")
+		require.NoError(t, fsys.MkdirAll(path, 0755))
+		isDir := func(name string) bool {
+			info, err := fsys.Stat(filepath.Join(dir, name))
+			return err == nil && info.IsDir()
+		}
+		first, last := isDir("first"), isDir("last")
+		if bfs, ok := fsys.(*BackupFS); ok {
+			require.NoError(t, bfs.Rollback())
+			require.False(t, isDir("first"))
+			require.False(t, isDir("last"))
+		}
+		return first, last
+	}
+	wantFirst, wantLast := run(NewOSFS(), t.TempDir())
+	_, _, _, bfs := NewTestBackupFS(t)
+	gotFirst, gotLast := run(bfs, "/")
+	require.Equal(t, wantFirst, gotFirst)
+	require.Equal(t, wantLast, gotLast)
+}
