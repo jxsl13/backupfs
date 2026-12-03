@@ -477,6 +477,8 @@ func TestBackupFS_RemoveAllPreservesErrorsAndRollback(t *testing.T) {
 			first, second := filepath.Join(target, "first"), filepath.Join(target, "second")
 			createFile(t, base, first, "first contents")
 			createFile(t, base, second, "second contents")
+			third := filepath.Join(target, "third")
+			createFile(t, base, third, "third contents")
 			baseFSState := createFSState(t, base, "/")
 			backupFSState := createFSState(t, backup, "/")
 			failures := removeAllFailureFS{FS: backupFS.base}
@@ -499,6 +501,7 @@ func TestBackupFS_RemoveAllPreservesErrorsAndRollback(t *testing.T) {
 				mustEqualFSState(t, baseFSState, base, "/")
 			} else {
 				mustNotExist(t, base, first)
+				mustNotExist(t, base, third)
 				fileMustContainText(t, base, second, "second contents")
 			}
 			backupFS.base = failures.FS

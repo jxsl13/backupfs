@@ -97,3 +97,39 @@ func TestBackupFSOpenedFileNameMatchesOS(t *testing.T) {
 		require.NoError(t, got.Close())
 	}
 }
+
+func TestBackupFSCreateMatchesOSPath(t *testing.T) {
+	for _, suffix := range []string{"file/", "missing/../file", "alias/../file"} {
+		t.Run(suffix, func(t *testing.T) {
+			run := func(fsys FS) ([]byte, []byte, error) {
+				dir := t.TempDir()
+				require.NoError(t, os.MkdirAll(filepath.Join(dir, "nested", "dir"), 0755))
+				require.NoError(t, os.Symlink(filepath.Join("nested", "dir"), filepath.Join(dir, "alias")))
+				local := filepath.Join(dir, "file")
+				nested := filepath.Join(dir, "nested", "file")
+				require.NoError(t, os.WriteFile(local, []byte("local"), 0600))
+				require.NoError(t, os.WriteFile(nested, []byte("nested"), 0600))
+				f, err := fsys.Create(dir + string(os.PathSeparator) + filepath.FromSlash(suffix))
+				if err == nil {
+					require.NoError(t, f.Close())
+				}
+				localData, readErr := os.ReadFile(local)
+				require.NoError(t, readErr)
+				nestedData, readErr := os.ReadFile(nested)
+				require.NoError(t, readErr)
+				return localData, nestedData, err
+			}
+			wantLocal, wantNested, want := run(NewOSFS())
+			gotLocal, gotNested, got := run(New(t.TempDir()))
+			if want == nil {
+				require.NoError(t, got)
+			} else {
+				var errno syscall.Errno
+				require.ErrorAs(t, want, &errno)
+				require.ErrorIs(t, got, errno)
+			}
+			require.Equal(t, wantLocal, gotLocal)
+			require.Equal(t, wantNested, gotNested)
+		})
+	}
+}
