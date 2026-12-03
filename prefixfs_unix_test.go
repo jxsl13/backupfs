@@ -47,3 +47,18 @@ func TestPrefixFSUnixOpenPathMatchesOS(t *testing.T) {
 		})
 	}
 }
+
+func TestPrefixFSUnixNestedRootThroughSymlink(t *testing.T) {
+	dir := t.TempDir()
+	require.NoError(t, os.MkdirAll(filepath.Join(dir, "nested", "dir"), 0755))
+	require.NoError(t, os.Symlink("nested/dir", filepath.Join(dir, "alias")))
+	parent, err := NewPrefixFS(NewOSFS(), dir)
+	require.NoError(t, err)
+	child, err := NewPrefixFS(parent, "alias/..")
+	require.NoError(t, err)
+	f, err := child.Create("entry")
+	require.NoError(t, err)
+	require.NoError(t, f.Close())
+	_, err = os.Stat(filepath.Join(dir, "nested", "entry"))
+	require.NoError(t, err)
+}

@@ -24,3 +24,19 @@ func TestPrefixFSWindowsVolumeLinks(t *testing.T) {
 		require.NoError(t, fsys.Remove(link))
 	}
 }
+
+func TestPrefixFSWindowsRootRelativeLink(t *testing.T) {
+	fsys, err := NewPrefixFS(NewOSFS(), t.TempDir())
+	require.NoError(t, err)
+	require.NoError(t, fsys.MkdirAll(`X:\dir`, 0755))
+	require.NoError(t, fsys.Symlink(`\item`, `X:\dir\alias`))
+	got, err := fsys.Readlink(`X:\dir\alias`)
+	require.NoError(t, err)
+	require.Equal(t, `X:\item`, got)
+
+	drive, err := PrefixPath(fsys.prefix, `X:\SHARE\item`)
+	require.NoError(t, err)
+	share, err := PrefixPath(fsys.prefix, `\\X\SHARE\item`)
+	require.NoError(t, err)
+	require.NotEqual(t, drive, share)
+}
