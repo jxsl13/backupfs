@@ -233,7 +233,7 @@ func (fsys *BackupFS) Create(name string) (_ File, err error) {
 	fsys.mu.Lock()
 	defer fsys.mu.Unlock()
 
-	resolvedName, err := fsys.resolveAndBackup(name, followFinalSymlink)
+	resolvedName, err := fsys.resolveAndBackup(newOperationLookup(fsys.base), name, followFinalSymlink)
 	if err != nil {
 		return nil, err
 	}
@@ -260,7 +260,7 @@ func (fsys *BackupFS) Mkdir(name string, perm fs.FileMode) (err error) {
 	fsys.mu.Lock()
 	defer fsys.mu.Unlock()
 
-	resolvedName, err := fsys.resolveAndBackup(name, keepFinalSymlink)
+	resolvedName, err := fsys.resolveAndBackup(newOperationLookup(fsys.base), name, keepFinalSymlink)
 	if err != nil {
 		return err
 	}
@@ -275,21 +275,45 @@ func (fsys *BackupFS) Mkdir(name string, perm fs.FileMode) (err error) {
 // MkdirAll creates a directory path and all
 // parents that does not exist yet.
 func (fsys *BackupFS) MkdirAll(name string, perm fs.FileMode) (err error) {
+	fsys.mu.Lock()
+	defer fsys.mu.Unlock()
+	lookup := newOperationLookup(fsys.base)
+
+	if hasParentComponent(name) {
+		// os.MkdirAll creates missing prefixes even when a later ".." leaves them.
+		raw, err := absoluteLookupPath(name)
+		if err != nil {
+			return err
+		}
+		_, err = IterateDirTree(raw, func(path string) (bool, error) {
+			parent, ok := strings.CutSuffix(path, "/..")
+			if !ok || parent == "" {
+				return true, nil
+			}
+			if info, err := lookup.Stat(parent); err == nil && info.IsDir() {
+				return true, nil
+			}
+			return true, fsys.mkdirAll(lookup, parent, perm)
+		})
+		if err != nil {
+			return err
+		}
+	}
+	return fsys.mkdirAll(lookup, name, perm)
+}
+
+func (fsys *BackupFS) mkdirAll(lookup FS, name string, perm fs.FileMode) (err error) {
 	defer func() {
 		if err != nil {
 			err = &os.PathError{Op: "mkdir", Path: name, Err: fileErrorCause(err)}
 		}
 	}()
-
-	fsys.mu.Lock()
-	defer fsys.mu.Unlock()
-
-	resolvedName, err := fsys.resolveAndBackup(name, createDirectories)
+	resolvedName, err := fsys.resolveAndBackup(lookup, name, createDirectories)
 	if err != nil {
 		return err
 	}
 
-	err = fsys.base.MkdirAll(operationPath(resolvedName, name), perm)
+	err = lookup.MkdirAll(operationPath(resolvedName, name), perm)
 	if pe, ok := err.(*os.PathError); ok && pe.Path != resolvedName {
 		// os.MkdirAll reports the parent at which creation first failed.
 		if rest, ok := strings.CutPrefix(resolvedName, pe.Path+separator); ok {
@@ -332,7 +356,7 @@ func (fsys *BackupFS) OpenFile(name string, flag int, perm fs.FileMode) (_ File,
 	if flag&exclusiveCreate == exclusiveCreate {
 		mode = keepFinalSymlink
 	}
-	resolvedName, err := fsys.resolveAndBackup(name, mode)
+	resolvedName, err := fsys.resolveAndBackup(newOperationLookup(fsys.base), name, mode)
 	if err != nil {
 		return nil, err
 	}
@@ -565,7 +589,7 @@ func (fsys *BackupFS) Chmod(name string, mode fs.FileMode) (err error) {
 	fsys.mu.Lock()
 	defer fsys.mu.Unlock()
 
-	resolvedName, err := fsys.resolveAndBackup(name, followFinalSymlink)
+	resolvedName, err := fsys.resolveAndBackup(newOperationLookup(fsys.base), name, followFinalSymlink)
 	if err != nil {
 		return err
 	}
@@ -587,7 +611,7 @@ func (fsys *BackupFS) Chown(name string, uid, gid int) (err error) {
 	fsys.mu.Lock()
 	defer fsys.mu.Unlock()
 
-	resolvedName, err := fsys.resolveAndBackup(name, followFinalSymlink)
+	resolvedName, err := fsys.resolveAndBackup(newOperationLookup(fsys.base), name, followFinalSymlink)
 	if err != nil {
 		return err
 	}
@@ -609,7 +633,7 @@ func (fsys *BackupFS) Chtimes(name string, atime, mtime time.Time) (err error) {
 	fsys.mu.Lock()
 	defer fsys.mu.Unlock()
 
-	resolvedName, err := fsys.resolveAndBackup(name, followFinalSymlink)
+	resolvedName, err := fsys.resolveAndBackup(newOperationLookup(fsys.base), name, followFinalSymlink)
 	if err != nil {
 		return err
 	}
@@ -632,7 +656,7 @@ func (fsys *BackupFS) Symlink(oldname, newname string) (err error) {
 	defer fsys.mu.Unlock()
 
 	// cannot resolve oldname because it is not touched and it may also contain relative paths
-	resolvedNewname, err := fsys.resolveAndBackup(newname, keepFinalSymlink)
+	resolvedNewname, err := fsys.resolveAndBackup(newOperationLookup(fsys.base), newname, keepFinalSymlink)
 	if err != nil {
 		return err
 	}
@@ -1009,8 +1033,7 @@ func (fsys *BackupFS) tryRemoveBackup(resolvedName string) (err error) {
 	return nil
 }
 
-func (fsys *BackupFS) resolveAndBackup(name string, mode pathResolution) (string, error) {
-	lookup := newOperationLookup(fsys.base)
+func (fsys *BackupFS) resolveAndBackup(lookup FS, name string, mode pathResolution) (string, error) {
 	resolved, err := resolvePathWithInfo(lookup, name, mode)
 	if err != nil {
 		return "", err

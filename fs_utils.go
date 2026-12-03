@@ -394,6 +394,12 @@ func (l *operationLookup) Remove(name string) error {
 	return l.FS.Remove(name)
 }
 
+func (l *operationLookup) MkdirAll(name string, perm fs.FileMode) error {
+	// A later ".." can revisit directories created earlier in this call.
+	clear(l.paths)
+	return l.FS.MkdirAll(name, perm)
+}
+
 func (l *operationLookup) Lstat(name string) (fs.FileInfo, error) {
 	if p, ok := l.paths[name]; ok {
 		return p.info, p.err

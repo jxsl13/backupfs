@@ -151,8 +151,9 @@ func TestBackupFSMkdirAllMatchesOSParentTraversal(t *testing.T) {
 		return first, last
 	}
 	wantFirst, wantLast := run(NewOSFS(), t.TempDir())
-	_, _, _, bfs := NewTestBackupFS(t)
-	gotFirst, gotLast := run(bfs, "/")
+	_, base, _, bfs := NewTestBackupFS(t)
+	require.NoError(t, base.Mkdir("/work", 0755))
+	gotFirst, gotLast := run(bfs, "/work")
 	require.Equal(t, wantFirst, gotFirst)
 	require.Equal(t, wantLast, gotLast)
 }
