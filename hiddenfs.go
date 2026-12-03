@@ -221,7 +221,9 @@ func (s *HiddenFS) RemoveAll(name string) error {
 		}
 		// skip hidden files
 		if hidden {
-			// we do not touch hidden
+			if info.IsDir() {
+				return filepath.SkipDir
+			}
 			return nil
 		}
 

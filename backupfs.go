@@ -335,7 +335,7 @@ func (fsys *BackupFS) Remove(name string) (err error) {
 	return fsys.remove(newOperationLookup(fsys.base), name)
 }
 
-func (fsys *BackupFS) remove(lookup resolverFS, name string, resolvedInfo ...fs.FileInfo) (err error) {
+func (fsys *BackupFS) remove(lookup *operationLookup, name string, resolvedInfo ...fs.FileInfo) (err error) {
 	defer func() {
 		if err != nil {
 			err = &os.PathError{Op: "remove", Path: name, Err: err}
@@ -358,6 +358,8 @@ func (fsys *BackupFS) remove(lookup resolverFS, name string, resolvedInfo ...fs.
 		return err
 	}
 
+	// RemoveAll reuses this lookup across entries. A removal changes its parent too.
+	clear(lookup.paths)
 	err = fsys.base.Remove(resolvedName)
 	if err != nil {
 		return err
@@ -407,7 +409,7 @@ func (fsys *BackupFS) RemoveAll(name string) (err error) {
 		info fs.FileInfo
 	}
 	resolvedDirs := make([]resolvedDirectory, 0, 1)
-	err = walk(fsys.base, resolvedName, fi, func(resolvedSubPath string, info fs.FileInfo, err error) error {
+	err = walk(lookup, resolvedName, fi, func(resolvedSubPath string, info fs.FileInfo, err error) error {
 		if err != nil {
 			return err
 		}
@@ -420,7 +422,7 @@ func (fsys *BackupFS) RemoveAll(name string) (err error) {
 			return nil
 		}
 
-		return fsys.remove(fsys.base, resolvedSubPath, info)
+		return fsys.remove(lookup, resolvedSubPath, info)
 	})
 	if err != nil {
 		return err
@@ -434,7 +436,7 @@ func (fsys *BackupFS) RemoveAll(name string) (err error) {
 	})
 
 	for _, emptyDir := range resolvedDirs {
-		err = fsys.remove(fsys.base, emptyDir.path, emptyDir.info)
+		err = fsys.remove(lookup, emptyDir.path, emptyDir.info)
 		if err != nil {
 			return err
 		}
@@ -1010,26 +1012,30 @@ func (fsys *BackupFS) tryBackup(lookup resolverFS, resolvedName string, knownInf
 // doe snot contain any directores that are symlinks
 // resolvedDirPath MUST BE a directory
 func (fsys *BackupFS) backupDirs(lookup resolverFS, resolvedDirPath string) (err error) {
-	_, err = IterateDirTree(resolvedDirPath, func(resolvedSubDirPath string) (bool, error) {
-		// when the passed path is resolved, the subdir paths are implicitly also already resolved.
-
-		// this should prevent infinite recursion due to circular symlinks
-		fi, required, err := fsys.backupRequired(lookup, resolvedSubDirPath)
-		if err != nil {
-			return false, err
-		}
-
-		if !required {
+	parentMissing := false
+	_, err = IterateDirTree(resolvedDirPath, func(path string) (bool, error) {
+		if fsys.alreadySeen(path) {
 			return true, nil
 		}
 
-		// is a directory, backup the directory
-		err = copyDir(fsys.backup, resolvedSubDirPath, fi)
-		if err != nil {
-			return false, err
+		var info fs.FileInfo
+		if !parentMissing {
+			var exists bool
+			var err error
+			info, exists, err = lexists(lookup, path)
+			if err != nil {
+				return false, err
+			}
+			if exists {
+				if err := copyDir(fsys.backup, path, info); err != nil {
+					return false, err
+				}
+			} else {
+				// Descendants of this observed missing directory are missing too.
+				parentMissing = true
+			}
 		}
-		fsys.setInfoIfNotAlreadySeen(resolvedSubDirPath, fi)
-
+		fsys.setInfoIfNotAlreadySeen(path, info)
 		return true, nil
 	})
 	if err != nil {

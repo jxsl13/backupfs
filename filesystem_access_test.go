@@ -108,3 +108,33 @@ func TestRenameRechecksSymlinkParent(t *testing.T) {
 		require.NoError(t, base.Remove(link))
 	}
 }
+
+func TestHiddenFSRemoveAllSkipsHiddenSubtree(t *testing.T) {
+	_, base, _, _ := NewTestBackupFS(t)
+	root := testutils.AbsFilePath(t, "/work")
+	hidden := filepath.Join(root, "hidden")
+	kept := filepath.Join(hidden, "nested", "file")
+	visible := filepath.Join(root, "visible")
+	createFile(t, base, kept, "keep")
+	createFile(t, base, visible, "remove")
+	counted := newCountingFS(base)
+	fsys, err := NewHiddenFS(counted, hidden)
+	require.NoError(t, err)
+
+	require.NoError(t, fsys.RemoveAll(root))
+	require.Equal(t, 1, counted.takeCounts()["Open"], "only enumerate the visible root")
+	fileMustContainText(t, base, kept, "keep")
+	mustNotExist(t, base, visible)
+}
+
+func TestMkdirAllBelowMissingParent(t *testing.T) {
+	_, base, backup, _ := NewTestBackupFS(t)
+	counted := newCountingFS(base)
+	fsys := NewBackupFS(counted, backup)
+	root := testutils.AbsFilePath(t, "/new")
+
+	require.NoError(t, fsys.MkdirAll(filepath.Join(root, "a", "b", "c", "d", "e"), 0755))
+	require.Equal(t, 2, counted.takeCounts()["Lstat"], "volume root and first missing directory")
+	require.NoError(t, fsys.Rollback())
+	mustNotExist(t, base, root)
+}
