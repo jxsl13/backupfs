@@ -188,6 +188,7 @@ func FuzzBackupFSIOFailures(f *testing.F) {
 		if tc.op == "remove" {
 			c.path = dir
 		}
+		t.Logf("scenario=%d entry=%d offset=%d: %s %s", scenario, entry, offset, c.op, c.path)
 		baseFS, backupFS := base, backup
 		if tc.backup {
 			c.FS, backupFS = backup, c

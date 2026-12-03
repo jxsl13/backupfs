@@ -175,7 +175,7 @@ func copyFile(fsys FS, name string, info fs.FileInfo, sourceFile File, flag int)
 		return err
 	}
 	if flag == os.O_EXCL {
-		// This call owns the new entry. Rollback must never restore a partial snapshot.
+		// A failed snapshot has no journal entry to clean up its output later.
 		defer func() {
 			if err != nil {
 				err = errors.Join(err, removeRollbackPath(fsys, path))
@@ -231,10 +231,7 @@ func writeFile(file File, content io.Reader) (err error) {
 	}()
 
 	_, err = io.Copy(file, content)
-	if err != nil {
-		return err
-	}
-	return nil
+	return err
 }
 
 func copySymlink(source, target FS, name string, info fs.FileInfo) (err error) {
