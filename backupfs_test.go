@@ -138,10 +138,8 @@ func TestBackupFS_RejectsEmptyPath(t *testing.T) {
 			counting := &lstatCountingFS{FS: backupFS.base, calls: make(map[string]int)}
 			backupFS.base = counting
 			err := test.call(backupFS)
-			require.ErrorContains(t, err, "empty file path")
-			if test.name != "Rename target" {
-				require.Empty(t, counting.calls)
-			}
+			require.Error(t, err)
+			require.Empty(t, counting.calls)
 		})
 	}
 }

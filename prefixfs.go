@@ -101,6 +101,9 @@ func normalizeVolumePath(p string) string {
 
 func (s *PrefixFS) prefixPath(name string) (absolute, prefixed string, err error) {
 
+	if name == "" {
+		return "", "", fs.ErrNotExist
+	}
 	absolute, err = filepath.Abs(filepath.FromSlash(name))
 	if err != nil {
 		return "", "", fmt.Errorf("failed to make path absolute %s: %w", name, err)
@@ -212,6 +215,9 @@ func (s *PrefixFS) Remove(name string) error {
 // RemoveAll removes a directory path and any children it contains. It
 // does not fail if the path does not exist (return nil).
 func (s *PrefixFS) RemoveAll(name string) error {
+	if name == "" {
+		return nil
+	}
 	_, prefixed, err := s.prefixPath(name)
 	if err != nil {
 		return &fs.PathError{Op: "remove_all", Path: name, Err: err}

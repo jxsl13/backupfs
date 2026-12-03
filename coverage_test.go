@@ -200,7 +200,7 @@ func TestBackupFS_ReadOnlyDelegates(t *testing.T) {
 	require.NoError(t, err)
 	require.False(t, fi.IsDir())
 
-	// Stat error path reports op=stat
+	// Stat preserves the operation reported by the base filesystem.
 	_, err = backupFS.Stat("/ro/missing.txt")
 	require.Error(t, err)
 	var pe *os.PathError

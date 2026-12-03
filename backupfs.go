@@ -386,6 +386,9 @@ func (fsys *BackupFS) remove(lookup FS, name string, resolvedInfo ...fs.FileInfo
 		}
 	}()
 
+	if name == "" {
+		return lookup.Remove(name)
+	}
 	// we do not resolve the final part of the path, because that is the
 	// symlink or file or directory that we want to backup.
 	// contrary to othe roperations, removing does remove the symlink, in case it is a symlink.
@@ -506,6 +509,9 @@ func (fsys *BackupFS) Rename(oldname, newname string) (err error) {
 	fsys.mu.Lock()
 	defer fsys.mu.Unlock()
 
+	if oldname == "" || newname == "" {
+		return fsys.base.Rename(oldname, newname)
+	}
 	lookup := newOperationLookup(fsys.base)
 	oldPath, err := realParentPath(lookup, oldname)
 	if err != nil {
@@ -679,6 +685,9 @@ func (fsys *BackupFS) Lchown(name string, uid, gid int) (err error) {
 	fsys.mu.Lock()
 	defer fsys.mu.Unlock()
 
+	if name == "" {
+		return fsys.base.Lchown(name, uid, gid)
+	}
 	// Lchown operates on the symlink itself, so the final path component must
 	// NOT be resolved through the symlink. realParentPath resolves only the
 	// parent directories and keeps the final component intact, ensuring the
@@ -1039,6 +1048,10 @@ func (fsys *BackupFS) tryRemoveBackup(resolvedName string) (err error) {
 }
 
 func (fsys *BackupFS) resolveAndBackup(lookup FS, name string, mode pathResolution) (string, error) {
+	if name == "" {
+		// Pass an empty operand to the base operation for its native error.
+		return "", nil
+	}
 	resolved, info, err := resolvePathWithInfo(lookup, name, mode)
 	if err != nil {
 		return "", err
