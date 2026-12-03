@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 )
@@ -75,6 +76,11 @@ func (f *chaosFile) Write(p []byte) (int, error) {
 	return f.File.Write(p)
 }
 
+func (f *chaosFile) Close() error {
+	err := f.fsys.fault("close", f.Name())
+	return errors.Join(f.File.Close(), err)
+}
+
 // Obtain the host's actual error for an incompatible file handle or a
 // nonempty directory. This also works when the tests run as an administrator.
 func nativeFault(t *testing.T, op string) error {
@@ -84,7 +90,9 @@ func nativeFault(t *testing.T, op string) error {
 	if op == "read" {
 		flag = os.O_WRONLY
 	}
-	f, err := os.OpenFile(filepath.Join(dir, "probe"), os.O_CREATE|flag, 0600)
+	path := filepath.Join(dir, "probe")
+	require.NoError(t, os.WriteFile(path, []byte{1}, 0600))
+	f, err := os.OpenFile(path, flag, 0)
 	require.NoError(t, err)
 	switch op {
 	case "read":
@@ -95,6 +103,9 @@ func nativeFault(t *testing.T, op string) error {
 		err = os.Remove(dir)
 	}
 	require.NoError(t, f.Close())
+	if op == "close" {
+		err = f.Close()
+	}
 	var pe *fs.PathError
 	require.ErrorAs(t, err, &pe)
 	return pe.Err
@@ -140,6 +151,8 @@ func FuzzBackupFSIOFailures(f *testing.F) {
 		{op: "read", backup: true, rollback: true},
 		{op: "write", rollback: true},
 		{op: "remove", backup: true, rollback: true},
+		{op: "close", backup: true},
+		{op: "close", rollback: true},
 	}
 	for i := range cases {
 		f.Add(uint8(i), uint8(0), uint8(0))
@@ -152,9 +165,12 @@ func FuzzBackupFSIOFailures(f *testing.F) {
 		base, backup := chaosTestFS(t, root), chaosTestFS(t, root)
 		dir := filepath.Join(root, "work")
 		files := []string{filepath.Join(dir, "first"), filepath.Join(dir, "second")}
+		mtime := time.Unix(1600000000, 0)
 		for _, name := range files {
 			createFile(t, base, name, "original "+filepath.Base(name))
+			require.NoError(t, base.Chtimes(name, mtime, mtime))
 		}
+		require.NoError(t, base.Chtimes(dir, mtime, mtime))
 		tc := cases[int(scenario)%len(cases)]
 		name := files[int(entry)%len(files)]
 		if !tc.rollback && tc.op != "remove" && entry&128 != 0 {
@@ -196,6 +212,11 @@ func FuzzBackupFSIOFailures(f *testing.F) {
 		}
 		require.NoError(t, bfs.Rollback())
 		mustEqualFSState(t, before, base, root)
+		for _, path := range append(files, dir) {
+			info, err := base.Lstat(path)
+			require.NoError(t, err)
+			require.True(t, info.ModTime().Equal(mtime), "%s mtime: %v", path, info.ModTime())
+		}
 		mustEqualFSState(t, beforeBackup, backup, root)
 		require.Empty(t, bfs.Map())
 		require.NoError(t, bfs.Rollback())
