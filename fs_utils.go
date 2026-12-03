@@ -35,10 +35,10 @@ func IterateDirTree(name string, visitor func(string) (proceed bool, err error))
 		proceed     bool
 		volumeIndex = len(filepath.VolumeName(name)) + 1 // works for root dir / and volume c:\
 	)
-	for i, r := range name {
+	for i := range len(name) {
 		create = false
 
-		if r == filepath.Separator || r == '/' {
+		if name[i] == filepath.Separator || name[i] == '/' {
 			create = true
 			lastIndex = max(i, volumeIndex) // root element should be visible with its trailing separator
 		}
