@@ -22,6 +22,7 @@ jobs:
       matrix:
         target:
           - FuzzBackupFSIOFailures
+          - FuzzRollbackPreservesUnrelatedTrees
           - FuzzPrefixFS
           - FuzzHiddenFS_Create
           - FuzzHiddenFS_RemoveAll
