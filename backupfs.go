@@ -782,15 +782,8 @@ func (fsys *BackupFS) Rollback() (multiErr error) {
 		}
 	}
 
-	removeErr := removeRollbackPaths(fsys.base, removeBasePaths, "path in base filesystem")
-	if removeErr != nil {
-		multiErr = removeErr
-	} else {
-		// A retry must not remove these paths through a restored symlink.
-		for _, path := range removeBasePaths {
-			delete(fsys.baseInfos, path)
-		}
-	}
+	removeErr := fsys.removeBaseAdditions(removeBasePaths)
+	multiErr = removeErr
 
 	err = fsys.tryRestoreFilePaths(restoreFilePaths)
 	if err != nil {
@@ -840,6 +833,35 @@ func (fsys *BackupFS) Rollback() (multiErr error) {
 
 	if multiErr == nil {
 		fsys.baseInfos = make(map[string]fs.FileInfo)
+	}
+	return multiErr
+}
+
+func (fsys *BackupFS) removeBaseAdditions(paths []string) (multiErr error) {
+	if len(paths) == 0 {
+		return nil
+	}
+	// Removing descendants first keeps the cached parent types valid.
+	lookup := newOperationLookup(fsys.base)
+	sort.Sort(ByMostFilePathSeparators(paths))
+	for _, path := range paths {
+		// Recorded names refer to directory entries, even if a parent has since become a symlink.
+		blocked, err := IterateDirTree(filepath.Dir(path), func(parent string) (bool, error) {
+			original := fsys.baseInfos[parent]
+			if filepath.Dir(parent) == parent || (original != nil && original.Mode().Type() == fs.ModeDir) {
+				return true, nil // Original directories were prepared before removals.
+			}
+			current, exists, err := lexists(lookup, parent)
+			return exists && current.Mode().Type() == fs.ModeDir, err
+		})
+		if err == nil && !blocked {
+			err = removeRollbackPath(fsys.base, path)
+		}
+		if err != nil {
+			multiErr = errors.Join(multiErr, fmt.Errorf("failed to remove path in base filesystem %s: %w", path, err))
+			continue
+		}
+		delete(fsys.baseInfos, path)
 	}
 	return multiErr
 }
