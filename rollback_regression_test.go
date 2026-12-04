@@ -90,21 +90,88 @@ func TestRollbackCanRetryUnreadableBackup(t *testing.T) {
 }
 
 func TestRollbackRetryPreservesRestoredSymlinkTarget(t *testing.T) {
-	_, base, backup, bfs := NewTestBackupFS(t)
-	link := testutils.AbsFilePath(t, "/link")
-	createFile(t, base, "/target/child", "original")
-	require.NoError(t, base.Symlink("target", link))
-	require.NoError(t, bfs.Remove(link))
-	createFile(t, bfs, filepath.Join(link, "child"), "new")
+	for _, tc := range []struct {
+		name, op, entry string
+		backup          bool
+	}{
+		{"remove addition", "remove", "added", false},
+		{"restore file", "read", "file", true},
+		{"clean symlink backup", "remove", "link", true},
+		{"clean file backup", "remove", "file", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, base, backup, bfs := NewTestBackupFS(t)
+			dir := testutils.AbsFilePath(t, "/work")
+			link, file := filepath.Join(dir, "link"), filepath.Join(dir, "file")
+			child := filepath.Join(dir, "target", "nested", "child")
+			createFile(t, base, child, "original target")
+			createFile(t, base, file, "original file")
+			require.NoError(t, base.Symlink("target", link))
+			createFile(t, backup, "/unrelated", "keep")
+			before := createFSState(t, base, dir)
+			beforeBackup := createFSState(t, backup, "/")
 
-	fault := &chaosFS{FS: backup, op: "remove", path: link, cause: fs.ErrPermission, armed: true}
-	bfs.backup = fault
-	require.ErrorIs(t, bfs.Rollback(), fs.ErrPermission)
-	require.True(t, fault.fired)
-	symlinkMustExistWithTragetPath(t, base, link, "target")
+			require.NoError(t, bfs.Remove(link))
+			createFile(t, bfs, filepath.Join(link, "nested", "child"), "new")
+			createFile(t, bfs, filepath.Join(dir, "added"), "new")
+			require.NoError(t, bfs.Remove(file))
 
-	require.NoError(t, bfs.Rollback())
-	fileMustContainText(t, base, "/target/child", "original")
+			fault := &chaosFS{op: tc.op, path: filepath.Join(dir, tc.entry), cause: fs.ErrPermission, armed: true}
+			if tc.backup {
+				fault.FS, bfs.backup = backup, fault
+			} else {
+				fault.FS, bfs.base = base, fault
+			}
+			err := bfs.Rollback()
+			require.ErrorIs(t, err, ErrRollbackFailed)
+			require.ErrorIs(t, err, fs.ErrPermission)
+			require.True(t, fault.fired)
+			fileMustContainText(t, base, child, "original target")
+
+			journal, err := bfs.MarshalJSON()
+			require.NoError(t, err)
+			retry := NewBackupFS(base, backup)
+			require.NoError(t, retry.UnmarshalJSON(journal))
+			require.NoError(t, retry.Rollback())
+			require.Empty(t, retry.Map())
+			mustEqualFSState(t, before, base, dir)
+			mustEqualFSState(t, beforeBackup, backup, "/")
+		})
+	}
+}
+
+func TestRollbackPreservesCurrentSymlinkTarget(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		original bool
+	}{
+		{"added symlink", false},
+		{"original symlink", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, base, backup, bfs := NewTestBackupFS(t)
+			dir := testutils.AbsFilePath(t, "/work")
+			link := filepath.Join(dir, "link")
+			child := filepath.Join(dir, "target", "nested", "child")
+			createFile(t, base, child, "original target")
+			if tc.original {
+				require.NoError(t, base.Symlink("target", link))
+			}
+			before := createFSState(t, base, dir)
+			beforeBackup := createFSState(t, backup, "/")
+
+			if tc.original {
+				require.NoError(t, bfs.Remove(link))
+			}
+			createFile(t, bfs, filepath.Join(link, "nested", "child"), "new")
+			require.NoError(t, bfs.RemoveAll(link))
+			require.NoError(t, bfs.Symlink("target", link))
+
+			require.NoError(t, bfs.Rollback())
+			mustEqualFSState(t, before, base, dir)
+			mustEqualFSState(t, beforeBackup, backup, "/")
+		})
+	}
 }
 
 func TestRollbackPreservesUntrackedChildOfReplacementDirectory(t *testing.T) {
