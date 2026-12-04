@@ -89,6 +89,24 @@ func TestRollbackCanRetryUnreadableBackup(t *testing.T) {
 	fileMustContainText(t, base, "/file", "original")
 }
 
+func TestRollbackRetryPreservesRestoredSymlinkTarget(t *testing.T) {
+	_, base, backup, bfs := NewTestBackupFS(t)
+	link := testutils.AbsFilePath(t, "/link")
+	createFile(t, base, "/target/child", "original")
+	require.NoError(t, base.Symlink("target", link))
+	require.NoError(t, bfs.Remove(link))
+	createFile(t, bfs, filepath.Join(link, "child"), "new")
+
+	fault := &chaosFS{FS: backup, op: "remove", path: link, cause: fs.ErrPermission, armed: true}
+	bfs.backup = fault
+	require.ErrorIs(t, bfs.Rollback(), fs.ErrPermission)
+	require.True(t, fault.fired)
+	symlinkMustExistWithTragetPath(t, base, link, "target")
+
+	require.NoError(t, bfs.Rollback())
+	fileMustContainText(t, base, "/target/child", "original")
+}
+
 func TestRollbackPreservesUntrackedChildOfReplacementDirectory(t *testing.T) {
 	_, base, _, bfs := NewTestBackupFS(t)
 	dir := testutils.AbsFilePath(t, "/entry")
