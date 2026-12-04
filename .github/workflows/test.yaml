@@ -80,14 +80,19 @@ jobs:
       - name: Exercise random filesystem failures
         id: io-fuzz
         if: matrix.go-version == 'stable'
-        run: go test -run='^$' -fuzz='^FuzzBackupFSIOFailures$' -fuzztime=10s -parallel=2 .
+        shell: bash
+        run: |
+          go test -run='^$' -fuzz='^FuzzBackupFSIOFailures$' -fuzztime=10s -parallel=2 .
+          go test -run='^$' -fuzz='^FuzzRollbackPreservesUnrelatedTrees$' -fuzztime=10s -parallel=2 .
 
       - name: Save failing filesystem inputs for replay
         if: failure() && steps.io-fuzz.outcome == 'failure'
         uses: actions/upload-artifact@v7
         with:
           name: io-fuzz-${{ matrix.platform }}
-          path: testdata/fuzz/FuzzBackupFSIOFailures/
+          path: |
+            testdata/fuzz/FuzzBackupFSIOFailures/
+            testdata/fuzz/FuzzRollbackPreservesUnrelatedTrees/
           if-no-files-found: ignore
 
       - name: Upload coverage to Codecov

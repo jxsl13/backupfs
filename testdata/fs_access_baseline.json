@@ -43,7 +43,7 @@
       "backup": {"baseline": {}}
     },
     "rollback": {
-      "base": {"baseline": {"Chtimes": 5, "File.Close": 2, "File.Write": 2, "Lstat": 20, "MkdirAll": 3, "OpenFile": 2, "Remove": 3}, "limits": {"Lstat": 7, "Remove": 8}},
+      "base": {"baseline": {"Chtimes": 5, "File.Close": 2, "File.Write": 2, "Lstat": 20, "MkdirAll": 3, "OpenFile": 2, "Remove": 3}, "limits": {"Lstat": 10, "Remove": 5}},
       "backup": {"baseline": {"File.Close": 2, "File.Read": 4, "File.Stat": 2, "Lstat": 5, "Open": 2, "Remove": 5}, "limits": {"Lstat": 0}}
     },
     "remove original tree": {
