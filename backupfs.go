@@ -725,7 +725,7 @@ func (fsys *BackupFS) Lchown(name string, uid, gid int) (err error) {
 
 // Rollback restores the original entries and removes tracked additions. Missing
 // backup entries are skipped. A restoration error retains the snapshots and
-// journal so the caller can retry. Rollback blocks other BackupFS mutations.
+// pending journal entries for a retry. Rollback blocks other BackupFS mutations.
 func (fsys *BackupFS) Rollback() (multiErr error) {
 	defer func() {
 		if multiErr != nil {
@@ -782,9 +782,14 @@ func (fsys *BackupFS) Rollback() (multiErr error) {
 		}
 	}
 
-	err = removeRollbackPaths(fsys.base, removeBasePaths, "path in base filesystem")
-	if err != nil {
-		multiErr = errors.Join(err)
+	removeErr := removeRollbackPaths(fsys.base, removeBasePaths, "path in base filesystem")
+	if removeErr != nil {
+		multiErr = removeErr
+	} else {
+		// A retry must not remove these paths through a restored symlink.
+		for _, path := range removeBasePaths {
+			delete(fsys.baseInfos, path)
+		}
 	}
 
 	err = fsys.tryRestoreFilePaths(restoreFilePaths)
@@ -792,9 +797,8 @@ func (fsys *BackupFS) Rollback() (multiErr error) {
 		multiErr = errors.Join(multiErr, err)
 	}
 
-	err = fsys.tryRestoreSymlinkPaths(restoreSymlinkPaths)
-	if err != nil {
-		multiErr = errors.Join(multiErr, err)
+	if removeErr == nil {
+		multiErr = errors.Join(multiErr, fsys.tryRestoreSymlinkPaths(restoreSymlinkPaths))
 	}
 
 	// Creating and removing children changes the parent's mtime. Restore directory
