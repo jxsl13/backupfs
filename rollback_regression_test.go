@@ -126,6 +126,7 @@ func TestRollbackRetryPreservesRestoredSymlinkTarget(t *testing.T) {
 			require.ErrorIs(t, err, ErrRollbackFailed)
 			require.ErrorIs(t, err, fs.ErrPermission)
 			require.True(t, fault.fired)
+			symlinkMustExistWithTragetPath(t, base, link, "target")
 			fileMustContainText(t, base, child, "original target")
 
 			journal, err := bfs.MarshalJSON()

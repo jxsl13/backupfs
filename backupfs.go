@@ -782,17 +782,14 @@ func (fsys *BackupFS) Rollback() (multiErr error) {
 		}
 	}
 
-	removeErr := fsys.removeBaseAdditions(removeBasePaths)
-	multiErr = removeErr
+	multiErr = fsys.removeBaseAdditions(removeBasePaths)
 
 	err = fsys.tryRestoreFilePaths(restoreFilePaths)
 	if err != nil {
 		multiErr = errors.Join(multiErr, err)
 	}
 
-	if removeErr == nil {
-		multiErr = errors.Join(multiErr, fsys.tryRestoreSymlinkPaths(restoreSymlinkPaths))
-	}
+	multiErr = errors.Join(multiErr, fsys.tryRestoreSymlinkPaths(restoreSymlinkPaths))
 
 	// Creating and removing children changes the parent's mtime. Restore directory
 	// metadata last, before tightening permissions on its parents.
@@ -843,17 +840,22 @@ func (fsys *BackupFS) removeBaseAdditions(paths []string) (multiErr error) {
 	}
 	// Removing descendants first keeps the cached parent types valid.
 	lookup := newOperationLookup(fsys.base)
+	isDirectory := func(parent string) (bool, error) {
+		original := fsys.baseInfos[parent]
+		if filepath.Dir(parent) == parent || (original != nil && original.IsDir() && original.Mode()&fs.ModeSymlink == 0) {
+			return true, nil // Original directories were prepared before removals.
+		}
+		current, exists, err := lexists(lookup, parent)
+		return exists && current.IsDir() && current.Mode()&fs.ModeSymlink == 0, err
+	}
 	sort.Sort(ByMostFilePathSeparators(paths))
 	for _, path := range paths {
 		// Recorded names refer to directory entries, even if a parent has since become a symlink.
-		blocked, err := IterateDirTree(filepath.Dir(path), func(parent string) (bool, error) {
-			original := fsys.baseInfos[parent]
-			if filepath.Dir(parent) == parent || (original != nil && original.Mode().Type() == fs.ModeDir) {
-				return true, nil // Original directories were prepared before removals.
-			}
-			current, exists, err := lexists(lookup, parent)
-			return exists && current.Mode().Type() == fs.ModeDir, err
-		})
+		var blocked bool
+		var err error
+		if parent := filepath.Dir(path); filepath.Dir(parent) != parent {
+			blocked, err = IterateDirTree(parent, isDirectory)
+		}
 		if err == nil && !blocked {
 			err = removeRollbackPath(fsys.base, path)
 		}
